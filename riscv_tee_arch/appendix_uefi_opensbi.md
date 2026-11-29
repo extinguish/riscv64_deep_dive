@@ -28,51 +28,7 @@
 
 一种合理的启动架构如下：
 
-POWER-ON → LINUX BOOT
-
-RSS / eHSM
-
-独立安全处理器
-
-RoT / Authentication
-
-启动链认证、密钥管理
-
-Application Harts
-
-RV64 主处理器
-
-Boot ROM / Early Loader
-
-硬件初始化、镜像装载
-
-安全认证通过，允许执行已验证的固件
-
-OpenSBI
-
-M-mode Firmware / SBI Implementation
-
-PMP、Trap、IPI、Timer、HSM、系统复位等
-
-mret → S-mode
-
-UEFI / EDK II
-
-S-mode Platform Firmware
-
-DXE Driver、ACPI/DT、Boot Manager、EFI Services
-
-LoadImage / StartImage
-
-Linux EFI Stub / Bootloader
-
-EFI memory map、FDT/ACPI、ExitBootServices
-
-Linux Kernel — S-mode
-
-Scheduler、MMU、Driver、SMP、Processes
-
-OP-TEE：通过平台隔离机制建立的独立可信域
+![](img/opensbi_uefi_arch.png)
 
 这是一种概念性架构，不是所有 RISC-V SoC 必须遵循的固定顺序。其中 OP-TEE 往往需要在 Normal World Linux 启动前建立可信内存和执行环境；它不是简单地串行插入 OpenSBI、UEFI、Linux 之间的某个必经阶段。
 
@@ -102,7 +58,7 @@ OpenSBI 不会因为 UEFI 启动而消失；UEFI 也不会因为 Linux 启动就
 
 假设一个 16-Hart RV64 SoC：
 
-```
+```bash
                   Linux Kernel
                       S-mode
                         |
@@ -129,7 +85,7 @@ RISC-V 的回答是标准化 SBI。
 
 例如 Linux 想启动 Hart 5：
 
-```
+```cpp
 /* 逻辑示例：由 Linux SBI wrapper 发起 */
 struct sbiret ret;
 
@@ -145,7 +101,7 @@ ret = sbi_ecall(
 
 在 RV64 底层，SBI `ecall` 使用如下寄存器约定：
 
-```
+```bash
 li a7, 0x48534D        # SBI HSM extension
 li a6, 0               # hart_start function ID
 li a0, 5               # target hart
@@ -166,19 +122,13 @@ OpenSBI 并不负责 Linux 的任务调度、负载均衡。 SBI HSM 也不等�
 
 SBI 规格明确将其定位为 S-mode/VS-mode 软件与更高特权执行环境之间的标准接口，并且明确不承担硬件发现机制的定义。
 
-[image](https://www.google.com/s2/favicons?domain=https://docs.riscv.org\&sz=32)
-
-RISC-V Documentation+1
-
-
-
 ### 2.2 UEFI 的设计目标：屏蔽操作系统启动平台的差异
 
 UEFI 要解决的是另一个问题。
 
 假设你是 Linux 发行版厂商，需要支持多家 RISC-V Server 厂商：
 
-```
+```bash
 Vendor A SoC
     NVMe + PCIe + ACPI
            |
@@ -214,7 +164,7 @@ UEFI 将其中大量平台差异封装为统一的固件接口。
 
 它不是单纯的 Bootloader，而是一个完整的 Pre-OS Firmware Execution Environment。
 
-### 2.3 一个非常重要的概念：SBI 与 UEFI 是两套 ABI
+### 2.3 一个非常重要的概念：SBI 与 UEFI 是两套 `ABI`
 
 | 对比维度    | SBI / OpenSBI                   | UEFI / EDK II                     |
 | ------- | ------------------------------- | --------------------------------- |
@@ -235,17 +185,11 @@ UEFI 将其中大量平台差异封装为统一的固件接口。
 
 UEFI 的基本 ABI 通过 `EFI_SYSTEM_TABLE` 暴露；其中包含 Boot Services、Runtime Services 和配置表。
 
-[image](https://www.google.com/s2/favicons?domain=https://uefi.org\&sz=32)
-
-UEFI Specification 2.11 documentation+1
-
-
-
 ## 三、按真实启动时间线逐阶段分析
 
 下面以实际开发中常见的架构为例：
 
-```
+```bash
 RSS/eHSM + Boot ROM + Early Loader
               |
               v
@@ -269,9 +213,9 @@ RSS/eHSM + Boot ROM + Early Loader
 - 与应用处理器之间的 Mailbox/IPC。
 - 控制应用处理器 Reset Release 的能力。
 
-一种典型的 Secure Boot 流程是：
+一种典型的 `Secure Boot` 流程是：
 
-```
+```bash
 RSS power-on
      |
      v
@@ -301,7 +245,7 @@ RSS 只需要确保系统接下来执行的固件被授权，且满足版本与�
 
 例如，RSS 可以分别验证：
 
-```
+```bash
 OpenSBI image
 UEFI firmware image
 OP-TEE image
@@ -310,11 +254,11 @@ Platform configuration
 
 这里必须区分两种验证机制：
 
-Verified Boot / Platform Secure Boot
+**Verified Boot / Platform Secure Boot**
 
 从硬件 RoT 开始，对早期固件和启动配置建立信任链。
 
-UEFI Secure Boot
+**UEFI Secure Boot**
 
 通常通过 UEFI 的 PK、KEK、db、dbx 等授权数据库，对 EFI Image（例如 OS Loader）执行验证。
 
@@ -324,7 +268,7 @@ UEFI Secure Boot
 
 对于你的项目，我更建议设计一条连续的信任链：
 
-```
+```bash
 Hardware RoT
     |
     v
@@ -384,7 +328,7 @@ OpenSBI 在这里承担两类职责。
 
 例如在 Linux 启动之后：
 
-```
+```bash
 Linux S-mode
     |
     | ecall
@@ -420,17 +364,11 @@ OpenSBI 有多种组织下阶段固件的方法：
 
 以上都是 OpenSBI 官方提供的固件组织模式。
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+2
-
-
-
 假设 UEFI 已装载到 `0x80200000`，我们可以采用 `FW_JUMP` 的模型。
 
 在 OpenSBI 的 `firmware/fw_jump.S` 中，有如下关键逻辑：
 
-```
+```bash
 fw_next_addr:
     # 返回下一阶段入口地址
     # 具体读取方式取决于 FW_JUMP 配置
@@ -445,14 +383,14 @@ fw_next_mode:
 
 这里返回了两个重要信息：
 
-```
+```bash
 next_addr = UEFI entry address
 next_mode = PRV_S
 ```
 
 在典型的 M→S 特权级切换路径中，可以将底层逻辑简化为：
 
-```
+```bash
 # 示意代码，不是完整 OpenSBI 实现
 
 # Set mstatus.MPP = S
@@ -473,7 +411,7 @@ mret
 
 执行 `mret` 后：
 
-```
+```bash
 Before:
     Privilege = M-mode
     PC = OpenSBI
@@ -493,51 +431,11 @@ UEFI 接管控制权后，开始构建供 OS Loader 使用的标准化环境。
 
 在 EDK II 的经典 Platform Initialization 模型中，可以将主要阶段分为：
 
-SEC
-
-Security
-
-初始执行环境、早期信任与平台准备
-
-PEI
-
-Pre-EFI Initialization
-
-早期资源初始化、PEIM、HOB
-
-DXE
-
-Driver Execution Environment
-
-UEFI 驱动、设备协议、System Table
-
-BDS
-
-Boot Device Selection
-
-Boot Manager、启动设备与 OS Loader
-
-TSL
-
-Transient System Load
-
-EFI Loader、Boot Services 交接
-
-RT
-
-Runtime
-
-运行时固件服务
+![](img/edk_stage.png)
 
 这是一种经典的阶段模型，并不意味着每个 EDK II 平台都必须完整执行 SEC→PEI→DXE。
 
-尤其值得注意：TianoCore 官方的 RISC-V QEMU virt EDK II 实现，就是以 OpenSBI 的 S-mode Payload 形式运行，而且明确采用了 PEI-less 设计。&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub
-
-
+尤其值得注意：TianoCore 官方的 RISC-V QEMU virt EDK II 实现，就是以 OpenSBI 的 S-mode Payload 形式运行，而且明确采用了 PEI-less 设计。
 
 这恰好说明：
 
@@ -557,7 +455,7 @@ Linux 要启动，必须先从 SSD 读取 Kernel Image。
 
 这就是 UEFI 可以承担的工作。
 
-```
+```bash
 UEFI DXE Core
      |
      +-- PCI Host Bridge Driver
@@ -603,7 +501,7 @@ UEFI 的 `EFI_BLOCK_IO_PROTOCOL` 则提供了标准设备访问抽象。
 
 假设 SoC 有 16 GiB DDR，其中存在：
 
-```
+```bash
 Physical Memory
 +--------------------------------+
 | OpenSBI Resident Memory        |
@@ -631,7 +529,7 @@ UEFI 通过 `GetMemoryMap()` 暴露这些内存属性。
 
 例如：
 
-```
+```cpp
 EFI_STATUS Status;
 EFI_MEMORY_DESCRIPTOR *MemoryMap;
 
@@ -660,19 +558,13 @@ Status = gBS->GetMemoryMap(
 
 尤其关键的是：
 
-RISC-V Linux 官方启动要求明确指出，在 UEFI Boot 路径下，内核使用 EFI Memory Map 建立系统内存信息，而不是简单地从 Device Tree 的 `/memory` 节点推导全部可用 RAM。&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://cdn.kernel.org\&sz=32)
-
-The Linux Kernel documentation
-
-
+RISC-V Linux 官方启动要求明确指出，在 UEFI Boot 路径下，内核使用 EFI Memory Map 建立系统内存信息，而不是简单地从 Device Tree 的 `/memory` 节点推导全部可用 RAM。
 
 这对你当前项目意味着什么？
 
 假设：
 
-```
+```bash
 OpenSBI PMP:
     OP-TEE secure RAM inaccessible to Linux
 
@@ -704,7 +596,7 @@ UEFI Memory Map:
 
 例如：
 
-```
+```bash
 Bootloader
      |
      v
@@ -728,12 +620,6 @@ UEFI
 
 RISC-V BRS-I（Boot and Runtime Services — Interoperability）明确组合了 UEFI、ACPI、SBI、SMBIOS 等要求，以支持跨厂商的通用操作系统。
 
-[image](https://www.google.com/s2/favicons?domain=https://docs.riscv.org\&sz=32)
-
-RISC-V Documentation+1
-
-
-
 不过不能把 ACPI 理解为所有 RISC-V 平台的强制选择。BRS-B 等嵌入式配置允许不同的硬件描述策略。
 
 对于你的 RISC-V Server 项目，建议尽早确定目标到底是：
@@ -750,7 +636,7 @@ BDS = Boot Device Selection。
 
 例如：
 
-```
+```bash
 BootOrder:
     Boot0001 -> NVMe Linux
     Boot0002 -> Network PXE Boot
@@ -761,7 +647,7 @@ UEFI Boot Manager 根据固件变量与启动策略选择启动项。
 
 假设选择 NVMe 上的 Linux：
 
-```
+```bash
 UEFI Boot Manager
        |
        v
@@ -787,23 +673,17 @@ Linux 的 EFI Stub 可以使内核映像作为 EFI 可执行映像进入 UEFI �
 
 UEFI 的 Image Services 定义了 `LoadImage()`、`StartImage()`、`ExitBootServices()` 等标准接口。
 
-[image](https://www.google.com/s2/favicons?domain=https://uefi.org\&sz=32)
-
-UEFI Specification 2.10 documentation
-
-
-
 ### 4.5 ExitBootServices：整个启动架构中的第二个重要交接点
 
 之前第一个交接点是：
 
-```
+```bash
 OpenSBI --mret--> UEFI
 ```
 
 第二个交接点是：
 
-```
+```bash
 UEFI Boot Environment
         |
         | ExitBootServices()
@@ -819,7 +699,7 @@ OpenSBI → UEFI 是控制权与特权级的交接。
 
 在 EFI Loader 准备好内存布局、内核入口和启动参数后，它调用：
 
-```
+```cpp
 Status = gBS->ExitBootServices(
     ImageHandle,
     MapKey
@@ -838,12 +718,6 @@ Status = gBS->ExitBootServices(
 
 这也是 UEFI 规范明确规定的生命周期分界线。
 
-[image](https://www.google.com/s2/favicons?domain=https://uefi.org\&sz=32)
-
-UEFI Specification 2.11 documentation
-
-
-
 ## 四、Linux 启动之后，OpenSBI、UEFI、OP-TEE 究竟如何共存？
 
 这是整个架构里最容易产生误解的地方。
@@ -854,7 +728,7 @@ UEFI Specification 2.11 documentation
 
 例如 Linux 需要启动另一个 Hart：
 
-```
+```bash
 Linux
   |
   | SBI HSM ecall
@@ -877,7 +751,7 @@ Return to Linux
 
 例如 Linux 需要读取 UEFI Variable：
 
-```
+```bash
 Linux Kernel
      |
      | EFI Runtime Services API
@@ -900,7 +774,7 @@ UEFI Runtime Service 调用并不天然意味着进入 M-mode。
 
 例如：
 
-```
+```bash
 Linux
   |
   | UEFI SetVariable()
@@ -918,12 +792,6 @@ eHSM Protected Storage
 这是一种可以设计的方案，不是 UEFI 标准规定的唯一实现。
 
 对于服务器系统，还有一个值得注意的具体要求：RISC-V BRS-I 要求实现 `ResetSystem()` Runtime Service，并规定 OS 在符合该规范的系统上应优先通过 UEFI 进行复位，而不是直接使用 SBI SRST，以便固件能够完成变量持久化、Capsule 等必要操作。
-
-[image](https://www.google.com/s2/favicons?domain=https://docs.riscv.org\&sz=32)
-
-RISC-V Documentation
-
-
 
 这也说明，即使 SBI 与 UEFI 都提供了某些功能，例如 Reset，它们仍然不完全等价。
 
@@ -948,7 +816,7 @@ OP-TEE (S-EL1)
 
 在一种基于 M-mode Domain 隔离的 RISC-V OP-TEE 方案中：
 
-```
+```bash
 Linux (S-mode, Normal Domain)
          |
          | TEE request
@@ -975,12 +843,6 @@ Linux (Normal Domain)
 
 该方案由 M-mode 固件负责隔离域切换，并复用 OP-TEE 既有的消息协议。不过该补丁系列当时仍处于 RFC 阶段，相关 RPMI TEE Service Group 也尚未作为已发布的 RPMI v1.0 特性标准化，不能直接当成所有现有平台都具备的能力。
 
-[image](https://www.google.com/s2/favicons?domain=https://lists.openwall.net\&sz=32)
-
-Openwall
-
-
-
 这对于你的 RISC-V OP-TEE Porting 工作有直接参考价值。
 
 ## 五、把这些组件组织成一个真正的 RISC-V SoC Firmware Architecture
@@ -989,7 +851,7 @@ Openwall
 
 ### 5.1 Boot Plane：负责启动流程
 
-```
+```bash
 RSS / Boot ROM
       |
       v
@@ -1012,7 +874,7 @@ Linux Kernel
 
 ### 5.2 Runtime Service Plane：负责运行期服务
 
-```
+```bash
                   Linux
                     |
        +------------+------------+
@@ -1031,7 +893,7 @@ Linux Kernel
 
 ### 5.3 Security Plane：负责系统安全
 
-```
+```bash
                RSS / eHSM
                     |
           Root of Trust
@@ -1067,7 +929,7 @@ RSS 提供的 Root of Trust 与 OP-TEE 提供的隔离执行环境也不一样�
 
 ### 方案 A：不使用 UEFI
 
-```
+```bash
 Boot ROM
     |
     v
@@ -1096,15 +958,9 @@ Boot ROM → SPL → OpenSBI → U-Boot → Linux
 
 U-Boot 官方还提供了 RISC-V Falcon Mode 等跳过完整 U-Boot 阶段的启动方式。
 
-[image](https://www.google.com/s2/favicons?domain=https://docs.u-boot.org\&sz=32)
-
-Das U-Boot unknown version documentation
-
-
-
 ### 方案 B：使用 UEFI
 
-```
+```bash
 Boot ROM
     |
     v
@@ -1253,41 +1109,7 @@ UEFI 负责提供标准更新接口，而 RSS 可以作为最终授权与安全�
 
 ### 7.3 建议的实施顺序
 
-P0
-
-OpenSBI → EDK II
-
-确认 RV64 S-mode 入口，确保 UEFI Shell 可以启动
-
-P1
-
-EDK II → Linux
-
-完成 Boot Manager、EFI Stub、DT/ACPI 和内存交接
-
-P2
-
-RSS Secure Boot
-
-建立受认证的固件加载与信任链
-
-P3
-
-UEFI Runtime Services
-
-完成 Variable、Reset、Time、存储持久化
-
-P4
-
-OP-TEE / SMMPT
-
-保证隔离域切换和所有内存映射一致
-
-P5
-
-Server Compliance
-
-验证 BRS-I、Secure Boot、ACPI、SMP、更新与恢复
+![](img/practice_stage.png)
 
 这属于工程推进顺序，不是正式产品的信任链要求。
 
@@ -1297,43 +1119,37 @@ Server Compliance
 
 现在你已经有 OpenSBI 和 OP-TEE 基础，建议不要从 EDK II 所有模块开始研究，而是优先研究固件交接路径。
 
-1\. OpenSBI Firmware Handoff
+1. OpenSBI Firmware Handoff
 
 重点理解 `FW_DYNAMIC`、`FW_JUMP`、`FW_PAYLOAD`、next_addr/next_mode 以及 M→S 跳转。
 
 [OpenSBI Firmware Documentation](https://github.com/riscv-software-src/opensbi/blob/master/docs/firmware/fw.md?utm_source=chatgpt.com)
 
-2\. EDK II RISC-V Platform
+2. EDK II RISC-V Platform
 
 `OvmfPkg/RiscVVirt/RiscVVirtQemu.dsc`：理解平台组成、LibraryClasses、DXE Drivers、BDS 和 Runtime。
 
 [RiscVVirtQemu.dsc](https://github.com/tianocore/edk2/blob/master/OvmfPkg/RiscVVirt/RiscVVirtQemu.dsc?utm_source=chatgpt.com)
 
-3\. EDK II DXE Core 与 BDS
+3. EDK II DXE Core 与 BDS
 
 研究 `MdeModulePkg/Core/Dxe`、`MdeModulePkg/Universal/BdsDxe`，理解 EFI System Table 如何建立，以及如何选择并启动 EFI Image。
 
 [EDK II DXE Core](https://github.com/tianocore/edk2/tree/master/MdeModulePkg/Core/Dxe?utm_source=chatgpt.com)
 
-4\. Runtime Services 与 RISC-V CPU Driver
+4. Runtime Services 与 RISC-V CPU Driver
 
 `UefiCpuPkg/CpuDxeRiscV64`、`RuntimeDxe`、`VariableRuntimeDxe`。重点理解 CPU 初始化、Runtime Memory 与变量 Backend。
 
 [RISC-V CPU DXE](https://github.com/tianocore/edk2/tree/master/UefiCpuPkg/CpuDxeRiscV64?utm_source=chatgpt.com)
 
-5\. Linux RISC-V EFI Boot
+5. Linux RISC-V EFI Boot
 
 查看 `drivers/firmware/efi/libstub`、`arch/riscv/kernel/efi.c` 及内核早期启动流程，理解 EFI Stub、Memory Map、Boot Hart ID。
 
 [Linux RISC-V Boot Requirements](https://docs.kernel.org/arch/riscv/boot.html?utm_source=chatgpt.com)
 
 在官方 RiscVVirt DSC 中，可以直接看到 DXE Core、RISC-V CPU DXE、Variable Runtime、Secure Boot、安全验证以及 BdsDxe 等模块被集成到同一个 Firmware Build 中。
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub
-
-
 
 这比从 UEFI 规范第一章一路阅读，更容易快速建立工程层面的整体理解。
 
