@@ -32,12 +32,6 @@ PART IV 则要回答一个更实际的问题：
 
 需要特别说明：公开 SMMPT 规范仍在演进。2026 年的 RISC-V OP-TEE 社区也正在推进 RPMI TEE Transport，相关 Linux 驱动与协议仍有 RFC 阶段的工作。因此，以下课程给出的是有规范依据的工程设计方法，而不是声称某个现成的上游版本已经具备全部功能。
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+2
-
-
-
 # Chapter 14 — 从 SoC Reset 到第一个 Supervisor Domain
 
 Boot Architecture · Chain of Trust · Memory Ownership · MPT Initialization · Hart Bring-up
@@ -78,23 +72,7 @@ Boot Architecture · Chain of Trust · Memory Ownership · MPT Initialization ·
 
 我建议不要一开始就将所有 Firmware 混在一起，而是先分成三个阶段。
 
-Stage A — Hardware Root of Trust
-
-SoC Reset → BootROM → RSS/eHSM → Firmware Authentication
-
-Stage B — M-mode Trusted Firmware
-
-OpenSBI / RDSM → PMP → MPT → Domain Creation
-
-Trusted Domain
-
-OP-TEE S-mode
-
-Host Domain
-
-UEFI → Linux S-mode
-
-参考启动架构。实际镜像加载顺序、RSS 与 Application Hart 的协作方式由平台决定。
+![](img/smmpt_firmware_boot_stage.png)
 
 三个阶段承担三种不同的职责。
 
@@ -642,12 +620,6 @@ Cold Boot Owner           Warm Boot Path
 
 OpenSBI 的初始化代码明确区分 Cold Boot 与 Warm Boot，也会在 Hart 进入下一阶段之前配置相应的 Hart Protection。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub+1
-
-
-
 ### 14.9.3 一个容易被忽略的安全问题
 
 假设 Hart 3 被 Linux 通过 SBI HSM 停止，之后重新启动。
@@ -721,7 +693,7 @@ OpenSBI Source Code · Domain Management · SBI Ecall · Context Switch · MPT S
 
 前面已经建立了两套 MPT：
 
-```
+```bash
 Linux Domain:
     MPT Root = MPT_LINUX
 
@@ -733,7 +705,7 @@ OP-TEE Domain:
 
 用户态应用执行：
 
-```
+```cpp
 TEEC_InvokeCommand(...);
 ```
 
@@ -748,12 +720,6 @@ Hart 0 不能同时执行 Linux 和 OP-TEE。那么应该由谁控制 Hart 0 从
 在 RISC-V Supervisor Domain 架构中，这个角色叫作 Root Domain Security Manager，简称 RDSM。
 
 但 RDSM 并不一定意味着在 OpenSBI 下面还要再添加一层 Firmware。规范将 RDSM 定义为负责管理 Supervisor Domain 的 M-mode 可信固件整体。它可以与 OpenSBI 集成，也可以由其他受信任的 M-mode 组件承担相应职责。
-
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
 
 ## 15.2 首先澄清三个容易混淆的概念
 
@@ -770,12 +736,6 @@ OpenSBI 已有 Domain 管理能力。
 - `struct sbi_hartmask`
 
 相关说明位于 OpenSBI 的 [Domain Support 文档](https://github.com/riscv-software-src/opensbi/blob/master/docs/domain_support.md?utm_source=chatgpt.com)。
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub
-
-
 
 ### 15.2.2 SMMPT Supervisor Domain
 
@@ -844,19 +804,13 @@ OpenSBI Domain 可以作为构建 SMMPT Supervisor Domain 的软件基础，但�
 
 这些字段不是凭空设计的，OpenSBI 当前源码确实已经具备对应的 Supervisor Context 保存与恢复逻辑。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
-
 接下来我们从架构角度分析这份代码。
 
 ## 15.4 第一次深入：Context 为什么必须按 Domain × Hart 管理？
 
 假设系统包含：
 
-```
+```bash
 Domain 0: Linux
 Domain 1: OP-TEE
 
@@ -870,7 +824,7 @@ Hart 3
 
 我们不应该只创建：
 
-```
+```bash
 struct hart_context linux_ctx;
 struct hart_context optee_ctx;
 ```
@@ -910,7 +864,7 @@ Domain × Hart Context 并不等于 OP-TEE Trusted Thread Context。
 
 因此，整个系统实际存在两个调度层次：
 
-```
+```bash
 M-mode RDSM
     |
     +-- Select Supervisor Domain
@@ -929,7 +883,7 @@ S-mode OP-TEE
 
 OpenSBI 中已经存在以下函数：
 
-```
+```cpp
 int sbi_domain_context_enter(struct sbi_domain *dom);
 
 int sbi_domain_context_exit(void);
@@ -948,12 +902,6 @@ int sbi_domain_context_exit(void);
 7. 处理目标 Domain 尚未初始化的情况。
 
 以上操作都可以在当前 OpenSBI 源码中追踪。
-
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
 
 但这里有一个架构上的缺口：
 
@@ -979,7 +927,7 @@ GitHub
 
 保存不会随着 Hart 切换而改变的全局属性。
 
-```
+```cpp
 /* Reference design, not an upstream OpenSBI struct */
 
 struct rdsm_domain {
@@ -1013,7 +961,7 @@ struct rdsm_domain {
 
 ### 15.6.2 Per-Hart Domain Context
 
-```
+```cpp
 struct rdsm_hart_context {
     uint64_t gpr[32];
 
@@ -1040,7 +988,7 @@ struct rdsm_hart_context {
 
 ### 15.6.3 Per-Hart Runtime State
 
-```
+```cpp
 struct rdsm_hart_state {
     uint32_t hart_id;
 
@@ -1080,7 +1028,7 @@ struct rdsm_hart_state {
 
 以下是表达执行顺序的伪代码，具体寄存器保存、同步和 Trap Return 必须由底层汇编实现。
 
-```
+```cpp
 int rdsm_switch_domain(struct rdsm_domain *target)
 {
     struct rdsm_hart_state *hs = this_hart_state();
@@ -1620,27 +1568,7 @@ OP-TEE 运行在 S-mode，但它并不与 Linux 共享同一个物理内存权�
 
 ## 16.2 完整的软件架构
 
-Linux User Space
-
-Client Application · libteec · TEE Client API
-
-Linux Kernel · Host Domain
-
-TEE Driver · OP-TEE Driver · Transport
-
-SBI MPXY / RPMI TEE · Proposed Standard Transport
-
-M-mode · OpenSBI / RDSM
-
-Service Dispatch · Domain Switch · MPT Manager
-
-S-mode · OP-TEE Domain
-
-OP-TEE Core · Trusted Thread · TA Manager
-
-U-mode Trusted Applications
-
-SMMPT 在 Hart 的物理访问路径上强制执行 Domain 权限；并不是上图中另外一个可调用的软件层。
+![](img/smmpt_software_stack.png)
 
 需要明确：上图中的 Linux RPMI TEE Backend 与 RDSM 集成是正在演进的方案，不能直接认为所有上游 OpenSBI/OP-TEE 版本均已实现。
 
@@ -1666,12 +1594,6 @@ SMMPT 在 Hart 的物理访问路径上强制执行 Domain 权限；并不是上
 
 这些是实际存在的 OP-TEE 源码组织。RISC-V Architecture Port 也已经包含 MMU、SBI 和多 Hart 初始化方面的实现。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub+3
-
-
-
 ### 16.3.1 第一处代码：`entry.S`
 
 从 `_start` 开始。
@@ -1686,7 +1608,7 @@ GitHub+3
 
 其中 Primary Hart 随后会：
 
-```
+```bash
 reset_primary
     |
     +-- Initialize BSS
@@ -1707,12 +1629,6 @@ reset_primary
 ```
 
 这是从真实 `entry.S` 抽象出的调用流程，而不是虚构一个新的 Boot Loader。
-
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
 
 注意这里的 `core_init_mmu_map()`。
 

@@ -28,12 +28,6 @@ Part V 是整套 SMMPT 课程从架构研究转向实际 SoC Bring-up 的关键�
 
 规范基线说明： 以 RISC-V Supervisor Domain Access Protection 规范 v0.9.0 为主要参考。`Smsd` 是 Supervisor Domain 相关的架构扩展，`Smmpt` 是其中的 Memory Protection Table 机制。当前的 SMMPT 软件生态仍在演进，因此不能默认主线 Linux、OpenSBI、OP-TEE、QEMU 已经提供了完整的 SMMPT 集成。
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+2
-
-
-
 # Chapter 17 — Linux、UEFI、Device Tree 与 SMMPT 系统集成
 
 ## 17.1 本章目标：理解三套相互独立的内存管理视图
@@ -85,9 +79,7 @@ RDSM 已经配置完成 MPT：
 
 ### 17.2.1 先理解硬件与软件看到的内存
 
-同一段 DDR 的三个视图
-
-Shared Memory 的 Linux 侧具体管理方式取决于采用静态保留池还是动态分配/授权模型。
+![](img/ddr_smmpt_viewpoint.png)
 
 这张图解释了为什么不能仅靠 Device Tree 实现安全隔离。
 
@@ -100,8 +92,9 @@ Shared Memory 的 Linux 侧具体管理方式取决于采用静态保留池还�
 反过来，如果 RDSM 把 OP-TEE 私有内存错误地授权给 Linux，即使 FDT 设置了 `no-map`，也无法防止获得内核执行权限的攻击者建立自己的映射并访问该区域。
 
 所以安全不变量是：
-
-\\[ \text{MemoryDescription} \neq \text{SecurityAuthorization} \\]
+```bash
+MemoryDescription != SecurityAuthorization
+```
 
 软件资源描述负责避免误用，硬件访问控制负责阻止越权。
 
@@ -113,7 +106,7 @@ Shared Memory 的 Linux 侧具体管理方式取决于采用静态保留池还�
 
 假设平台 DTS 如下：
 
-```
+```bash
 / {
     #address-cells = <2>;
     #size-cells = <2>;
@@ -160,17 +153,11 @@ Shared Memory 的 Linux 侧具体管理方式取决于采用静态保留池还�
 
 另外，`reusable` 的语义是允许 OS 在一定限制下使用和归还内存，不能把私有 Secure DDR 简单设置成 `reusable`。通用 DT Reserved Memory 规范也不允许将 `no-map` 与 `reusable` 同时指定。
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
-
-
 ### 17.3.2 Linux 内核如何处理保留内存？
 
 我们沿着 RISC-V Linux 的相关源码路径进行分析：
 
-```
+```bash
 Linux Entry
     |
     v
@@ -204,15 +191,9 @@ Buddy Allocator / Normal Memory Management
 
 `setup_bootmem()` 参与建立早期的物理内存布局，而 `setup_vm_final()` 负责建立最终内核虚拟映射。Linux RISC-V Boot 文档明确说明，在最终线性映射建立前，内存发现、早期 Page Table 和 Fixmap 都有特殊约束。
 
-[image](https://www.google.com/s2/favicons?domain=https://docs.kernel.org\&sz=32)
-
-The Linux Kernel documentation+1
-
-
-
 从概念上，可以将 `memblock` 理解为：
 
-```
+```cpp
 struct memblock {
     struct memblock_type memory;
     struct memblock_type reserved;
@@ -222,7 +203,7 @@ struct memblock {
 
 例如：
 
-```
+```bash
 memory:
     DDR 所有 Linux 可管理候选区域
 
@@ -243,7 +224,7 @@ reserved:
 
 在 Linux 正常启动后，可以检查：
 
-```
+```bash
 cat /proc/iomem
 
 dmesg | grep -iE \
@@ -293,12 +274,6 @@ Linux
 - `satp = 0`：Linux 入口时 MMU 关闭。
 
 这些是 Linux Boot Protocol 约束，不是说所有 Firmware 阶段都必须关闭 MMU。
-
-[image](https://www.google.com/s2/favicons?domain=https://www.kernel.org\&sz=32)
-
-The Linux Kernel documentation+1
-
-
 
 ### 17.4.2 经过 UEFI Boot
 
@@ -423,7 +398,7 @@ regions:
 
 Linux 通过 `kmalloc()` 分配一块内存，然后希望把它共享给 OP-TEE。
 
-```
+```cpp
 void *buf = kmalloc(size, GFP_KERNEL);
 ```
 
@@ -501,7 +476,7 @@ Linux Page A
 
 在 Arm TrustZone 架构中，一次典型调用为：
 
-```
+```bash
 CA
  |
  v
@@ -523,7 +498,7 @@ OP-TEE
 
 一个概念上的路径是：
 
-```
+```bash
 Linux CA
    |
    v
@@ -551,15 +526,9 @@ Trusted Application
 
 2026 年公开的 Linux RISC-V OP-TEE RFC 已经探索通过 RPMI TEE Service Group 和 SBI MPXY 作为通信基础。10 月 13 日的另一套 RFC v3 将通用 RPMI TEE Transport 与 OP-TEE Backend 解耦，并以 Memory Parcel、Service Discovery 和独立控制 ABI 组织通信；该 RFC 也明确指出配套的 OP-TEE OS 实现尚未完成。
 
-[image](https://www.google.com/s2/favicons?domain=https://lists.openwall.net\&sz=32)
-
-OpenWall+1
-
-
-
 所以本课程不应把以下接口当作已经稳定的 Linux UAPI：
 
-```
+```cpp
 sbi_smmpt_grant_memory(...);
 sbi_smmpt_switch_domain(...);
 ```
@@ -603,12 +572,6 @@ sbi_smmpt_switch_domain(...);
 特别是不能仅仅为了方便，让普通 Linux S-mode Driver 去改写受保护的 MPT。
 
 `mmpt` 是 M-mode CSR，Root MPT 管理应处在可信权限边界内。规范也指出，典型部署由 RDSM 独占管理 MPT 的写入。
-
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub+1
-
-
 
 ## 17.8 多 Hart 启动、CPU Hotplug 与 Domain Ownership
 
@@ -654,29 +617,46 @@ Linux 的 SBI HSM 操作负责其定义范围内的 Hart State 管理，但不�
 
 ### Chapter 17 — Staff Engineer 测试题
 
-建议先独立回答，再展开参考要点。
+1. 系统启动早期出现 Access Fault，但 RDSM 的 MPT 配置看起来正确。为什么仍可能是 UEFI 问题？
 
-1\. 系统启动早期出现 Access Fault，但 RDSM 的 MPT 配置看起来正确。为什么仍可能是 UEFI 问题？
+参考要点：检查 EFI Memory Map 是否把 TEE Private 标记为可分配 RAM；Linux 可能依据错误的内存地图把页表或数据写入受 MPT 保护的区域。应同时核对分配出的 PFN、实际 PA 和硬件授权。
 
-2\. 为什么在 DTS 中设置 no-map，不能替代 MPT？
+2. 为什么在 DTS 中设置 no-map，不能替代 MPT？
 
-3\. 一块 Linux 页面通过 kmalloc 分配后交给 OP-TEE 使用，是否立即满足共享条件？
+参考要点：no-map 是 OS 资源管理约定；恶意 Kernel 可以建立其他映射。MPT 才是对低于 M-mode 的相应访问实施硬件权限检查的机制。
 
-4\. Linux 已停止使用某个共享页面，是否可以立即释放回 Buddy Allocator？
+3. 一块 Linux 页面通过 kmalloc 分配后交给 OP-TEE 使用，是否立即满足共享条件？
 
-5\. 如果 OP-TEE Private Memory 被 UEFI 描述为可用 RAM，但 Linux 因为偶然没有分配到这段内存而启动成功，系统是否安全？
+参考要点：不满足。需要确认具体 PFN、内存生命周期、必要的 Pin/Reference、共享协议、MPT 授权和 Cache Coherency；不能用一个 Kernel VA 直接当作跨域物理地址。
 
-6\. 设计一种无需给 Linux 开放 MPT CSR 的共享内存机制。
+4. Linux 已停止使用某个共享页面，是否可以立即释放回 Buddy Allocator？
 
-7\. 为什么 OpenSBI sbi_domain 不应该被自动视为 SMMPT 的完整实现？
+参考要点：不能仅凭 Linux 侧释放判断。必须确认其他 Domain 已停止使用、授权撤销完成、相关缓存与设备访问已同步，并按信任要求清理数据。
 
-8\. CPU Hotplug 后，某个新启动 Hart 能读取 OP-TEE Private Memory，首先检查哪些环节？
+5. 如果 OP-TEE Private Memory 被 UEFI 描述为可用 RAM，但 Linux 因为偶然没有分配到这段内存而启动成功，系统是否安全？
 
-9\. 为什么跨 Domain 的共享内存实现必须独立于 Linux 内存分配器？
+参考要点：不能据此验收。正常运行只是偶然未触发故障；资源描述仍存在错误。更重要的是必须独立验证硬件权限；软件配置正确与硬件隔离有效是两个命题。
 
-10\. 如果设计一套可维护五年以上的 RISC-V OP-TEE 平台，你会如何管理 DTS、UEFI、RDSM、OP-TEE 中重复的物理内存配置？
+6. 设计一种无需给 Linux 开放 MPT CSR 的共享内存机制。
 
-显示 10 道题的参考答案
+参考要点：采用受控的 Grant/Revoke 或 Parcel 协议。Linux 提交受限请求，RDSM 检查资源所有权与边界，执行授权和同步，最后返回 Handle；普通 Linux 无权直接编辑 MPT。
+
+7. 为什么 OpenSBI sbi_domain 不应该被自动视为 SMMPT 的完整实现？
+
+参考要点：sbi_domain 是 OpenSBI 的域管理软件抽象，历史实现主要依赖 PMP 等机制。Smsd/SMMPT 还涉及架构级 CSR、MPT 数据结构、Domain Switching、缓存同步及 I/O 隔离，不可仅因名称相似就认为已经实现。
+
+8. CPU Hotplug 后，某个新启动 Hart 能读取 OP-TEE Private Memory，首先检查哪些环节？
+
+参考要点：检查该 Hart 的 MPT 初始化与当前 MODE/PPN/SDID，Warm Boot 入口、默认域配置、特权返回点和缓存状态；同时检查启动期间是否存在保护尚未启用的时间窗口。
+
+9. 为什么跨 Domain 的共享内存实现必须独立于 Linux 内存分配器？
+
+参考要点：Linux 可以负责自己拥有的页面分配，但无权自行授予其他 Domain 物理访问能力。跨 Domain 授权必须由可信资源管理者维护全局所有权和安全生命周期。
+
+10. 如果设计一套可维护五年以上的 RISC-V OP-TEE 平台，你会如何管理 DTS、UEFI、RDSM、OP-TEE 中重复的物理内存配置？
+
+参考要点：建立版本化的 Memory Contract，自动生成或静态校验多工程配置；设置运行期一致性检查、启动 Manifest Hash、冲突检测、回归测试，同时保留 RDSM 对动态资源的最终授权权威。
+
 
 本章掌握标准： 能独立解释为什么 Linux Memory Map 正确不等于 SMMPT 安全有效，能设计一套一致的 Boot Memory Contract，并能把一次跨域共享内存请求追踪到资源所有权和硬件授权层面。
 
@@ -1186,12 +1166,6 @@ DMA 不是由某个 Linux CPU 指令直接执行的普通 Load/Store。
 
 I/O MPT 规范定义了基于请求身份的 Domain Classification、权限检查，以及 MPT 更新后的 I/O Cache 失效机制。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub+1
-
-
-
 如果 DMA 失败却没有 Linux CPU Trap，反而可能是符合架构预期的。
 
 ## 18.10 GDB、TRACE32、QEMU、Palladium 如何分工？
@@ -1269,33 +1243,50 @@ Fault / Abort Response
 
 ## 18.11 推荐的标准化故障定位流程
 
-\#chatgpt-mermaid-\_r_842\_{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;fill:rgb(255, 255, 255);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_842\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_842\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_842\_ .error-icon{fill:rgba(255, 255, 255, 0.03);}#chatgpt-mermaid-\_r_842\_ .error-text{fill:rgb(255, 255, 255);stroke:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_842\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_842\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_842\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_842\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_842\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_842\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_842\_ .marker{fill:rgba(255, 255, 255, 0.498);stroke:rgba(255, 255, 255, 0.498);}#chatgpt-mermaid-\_r_842\_ .marker.cross{stroke:rgba(255, 255, 255, 0.498);}#chatgpt-mermaid-\_r_842\_ svg{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;}#chatgpt-mermaid-\_r_842\_ p{margin:0;}#chatgpt-mermaid-\_r_842\_ .label{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_842\_ .cluster-label text{fill:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_842\_ .cluster-label span{color:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_842\_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-\_r_842\_ .label text,#chatgpt-mermaid-\_r_842\_ span{fill:rgb(255, 255, 255);color:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_842\_ .node rect,#chatgpt-mermaid-\_r_842\_ .node circle,#chatgpt-mermaid-\_r_842\_ .node ellipse,#chatgpt-mermaid-\_r_842\_ .node polygon,#chatgpt-mermaid-\_r_842\_ .node path{fill:rgb(26, 40, 61);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-\_r_842\_ .rough-node .label text,#chatgpt-mermaid-\_r_842\_ .node .label text,#chatgpt-mermaid-\_r_842\_ .image-shape .label,#chatgpt-mermaid-\_r_842\_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-\_r_842\_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-\_r_842\_ .rough-node .label,#chatgpt-mermaid-\_r_842\_ .node .label,#chatgpt-mermaid-\_r_842\_ .image-shape .label,#chatgpt-mermaid-\_r_842\_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-\_r_842\_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-\_r_842\_ .root .anchor path{fill:rgba(255, 255, 255, 0.498)!important;stroke-width:0;stroke:rgba(255, 255, 255, 0.498);}#chatgpt-mermaid-\_r_842\_ .arrowheadPath{fill:rgba(255, 255, 255, 0.498);}#chatgpt-mermaid-\_r_842\_ .edgePath .path{stroke:rgba(255, 255, 255, 0.498);stroke-width:1px;}#chatgpt-mermaid-\_r_842\_ .flowchart-link{stroke:rgba(255, 255, 255, 0.498);fill:none;}#chatgpt-mermaid-\_r_842\_ .edgeLabel{background-color:rgb(24, 24, 24);text-align:center;}#chatgpt-mermaid-\_r_842\_ .edgeLabel p{background-color:rgb(24, 24, 24);}#chatgpt-mermaid-\_r_842\_ .edgeLabel rect{opacity:0.5;background-color:rgb(24, 24, 24);fill:rgb(24, 24, 24);}#chatgpt-mermaid-\_r_842\_ .labelBkg{background-color:rgba(24, 24, 24, 0.5);}#chatgpt-mermaid-\_r_842\_ .cluster rect{fill:rgba(255, 255, 255, 0.03);stroke:rgba(255, 255, 255, 0.082);stroke-width:1px;}#chatgpt-mermaid-\_r_842\_ .cluster text{fill:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_842\_ .cluster span{color:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_842\_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:12px;background:rgba(255, 255, 255, 0.03);border:1px solid rgba(255, 255, 255, 0.082);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-\_r_842\_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_842\_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-\_r_842\_ .icon-shape,#chatgpt-mermaid-\_r_842\_ .image-shape{background-color:rgb(24, 24, 24);text-align:center;}#chatgpt-mermaid-\_r_842\_ .icon-shape p,#chatgpt-mermaid-\_r_842\_ .image-shape p{background-color:rgb(24, 24, 24);padding:2px;}#chatgpt-mermaid-\_r_842\_ .icon-shape .label rect,#chatgpt-mermaid-\_r_842\_ .image-shape .label rect{opacity:0.5;background-color:rgb(24, 24, 24);fill:rgb(24, 24, 24);}#chatgpt-mermaid-\_r_842\_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-\_r_842\_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-\_r_842\_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_842\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_842\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_842\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_842\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_842\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_842\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_842\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_842\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_842\_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-\_r_842\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_842\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_842\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_842\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_842\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_842\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_842\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_842\_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_842\_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_842\_ .node tspan[font-weight="normal"],#chatgpt-mermaid-\_r_842\_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-\_r_842\_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-\_r_842\_ .node rect,#chatgpt-mermaid-\_r_842\_ .node circle,#chatgpt-mermaid-\_r_842\_ .node ellipse,#chatgpt-mermaid-\_r_842\_ .node polygon,#chatgpt-mermaid-\_r_842\_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-\_r_842\_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-\_r_842\_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-\_r_842\_ .edgePaths .flowchart-link{stroke:rgba(255, 255, 255, 0.498);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-\_r_842\_ .marker{fill:rgba(255, 255, 255, 0.498);stroke:rgba(255, 255, 255, 0.498);}#chatgpt-mermaid-\_r_842\_ :root{--mermaid-font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}发现访问失败故障来自 CPU？收集 TrapCSR、PC、Hart、Domain读取 IOMMU / I/O MPT /Device ErrorPage Fault？检查 satp、页表和 VATranslation还原 PA、PMP/PMA、MPTMPT 权限与当前 Domain正确？检查 Root、MPTE、Boot 配置检查缓存同步、PMP/PMA、总线检查 DeviceClassification、DMAPA、权限及失效修复并构建可重复测试YesNoYesNo: Access FaultNoYes
-
+![](img/fault_detect_procedure.png)
 这套流程并不意味着必须严格按图依次检查每一项，而是帮助团队在定位初期就区分不同层次的责任。
 
 ### Chapter 18 — Staff Engineer 测试题
 
-1\. Linux 报 scause=5，能否直接断定是 SMMPT 拒绝了访问？
+1. Linux 报 scause=5，能否直接断定是 SMMPT 拒绝了访问？
 
-2\. 为什么 stval=0x90001000 不能直接证明访问的是 PA 0x90001000？
+参考要点：不能。5 是 Load Access Fault；PMP、PMA、MPT Walk 本身失败以及其他物理访问问题都可能造成这个异常。必须还原地址转换、访问请求和权限链。
 
-3\. Smmpt43 下，PA=0x90001000 的三级索引与 4KB 子页面索引分别是什么？
+2. 为什么 stval=0x90001000 不能直接证明访问的是 PA 0x90001000？
 
-4\. MPTE 的 XWR 已允许 Read，但 Linux 仍然报 Load Access Fault，应如何判断？
+参考要点：stval 的含义和是否提供有效地址取决于异常类型及实现；对虚拟访存通常需要结合 satp 和实际页表还原 PA，不能把异常报告地址无条件当成物理地址。
 
-5\. MPT 更新后已经执行 fence rw,rw，为什么仍可能沿用旧权限？
+3. Smmpt43 下，PA=0x90001000 的三级索引与 4KB 子页面索引分别是什么？
 
-6\. Hart 0 已执行 MFENCE.PA，Hart 1 是否必然使用新权限？
+参考要点：对于三级普通表：pn2=0，pn1=0x48，pn0=0，slot=1。要继续解析各级 MPTE 的 V/L/N 和 PPN，最后检查相应 XWR；高层 Leaf 则应按对应格式终止 Walk。
 
-7\. 为什么在撤销权限时仅修改 MPTE=Invalid 不满足安全要求？
+4. MPTE 的 XWR 已允许 Read，但 Linux 仍然报 Load Access Fault，应如何判断？
 
-8\. 为什么 DMA 越权访问时没有发生 CPU scause？
+参考要点：先确认当前 Hart 的 mmpt/SDID 和实际 PA；再检查 MPTE 是否是硬件实际访问到的版本、Walk 是否因 PMP/PMA 失败，以及其他物理访问约束。不能只检查软件内存里的最终值。
 
-9\. Cold Boot 正常、CPU Hotplug 后安全域访问异常，最可能遗漏了哪些状态？
+5. MPT 更新后已经执行 fence rw,rw，为什么仍可能沿用旧权限？
 
-10\. GDB 可以直接 dump OP-TEE Private Memory，但 Linux 的恶意 Load 被拒绝，是否存在矛盾？
+参考要点：普通内存 Fence 不等于 MPT 访问状态同步。需要遵循 MFENCE.PA/MINVAL.PA 对相应 Hart 的同步语义，并覆盖相关 Remote Hart。
 
-显示 10 道题的参考答案
+6. Hart 0 已执行 MFENCE.PA，Hart 1 是否必然使用新权限？
+
+参考要点：不必然。MFENCE.PA 的同步保证针对执行该指令的 Hart；必须通过平台设计的跨 Hart 协议处理 Hart 1 并确认相应完成条件。
+
+7. 为什么在撤销权限时仅修改 MPTE=Invalid 不满足安全要求？
+
+参考要点：旧缓存权限和 In-flight Access 可能尚未清除。需要同步 CPU MPT 状态以及相应 I/O MPT 和 DMA 路径，确认所有相关访问者完成撤销后才可以转移资源所有权。
+
+8. 为什么 DMA 越权访问时没有发生 CPU scause？
+
+参考要点：DMA 由设备独立发起，失败在 IOMMU、I/O MPT、互连或设备错误通道体现。需要结合设备 ID、IOVA/PA、Fault Queue 和硬件响应定位。
+
+9. Cold Boot 正常、CPU Hotplug 后安全域访问异常，最可能遗漏了哪些状态？
+
+参考要点：重点排查 Warm Boot 的 per-hart mmpt/SDID、PMP、satp、Trap Context、Domain Assignment、缓存失效和初始化顺序。确认安全配置在返回 S/U-mode 前完成。
+
+10. GDB 可以直接 dump OP-TEE Private Memory，但 Linux 的恶意 Load 被拒绝，是否存在矛盾？
+
+参考要点：没有必然矛盾。Debug Port 可能采用不同的访问路径和权限模型；需要单独审查 Debug Authentication、Production Lockdown 和安全威胁模型，而不能把调试器的访问结果视为 Linux 的访问能力。
 
 本章掌握标准： 遇到 Access Fault 时，不仅能定位错误指令，还能追踪到 Domain、PA、具体 MPTE、缓存同步及硬件拒绝访问的原因；可以为硬件验证团队提供明确的信号和事务排查需求。
 
@@ -1879,7 +1870,9 @@ Linux -> OP-TEE -> Linux
 
 将时间拆为：
 
-\\[ T\_{\text{call}} = T\_{\text{transport}} +T\_{\text{switch}} +T\_{\text{TEE}} +T\_{\text{return}} \\]
+```bash
+T_call = T_transport + T_switch + T_TEE + T_return
+```
 
 进一步分解：
 
@@ -1997,7 +1990,7 @@ Result: Linux returned error
 
 ### 19.11.2 推荐的测试结果格式
 
-```
+```bash
 test_id: MEM-003
 name: linux_read_optee_private
 
@@ -2095,27 +2088,46 @@ Linux、OP-TEE、RDSM 能正常协作，支持预期的启动、调用、共享�
 
 ### Chapter 19 — Staff Engineer 测试题
 
-1\. Linux 与 OP-TEE 都能够正常运行，xtest 也全部通过，能否证明 SMMPT 隔离可靠？
+1. Linux 与 OP-TEE 都能够正常运行，xtest 也全部通过，能否证明 SMMPT 隔离可靠？
 
-2\. Reference Model 与 RTL 使用同一个 MPTE Encoding 函数，测试全部通过。这个验证设计有什么缺陷？
+参考要点：不能。功能测试主要覆盖合法调用，必须加入跨 Domain R/W/X 拒绝、错误 MPTE、共享内存撤销、DMA 和并发同步等安全负向测试。
 
-3\. 如何设计测试证明 SMMPT 的 Load Deny 生效，而不是 Linux 页表提前触发 Page Fault？
+2. Reference Model 与 RTL 使用同一个 MPTE Encoding 函数，测试全部通过。这个验证设计有什么缺陷？
 
-4\. 一次 Revoke 返回 Success 后，另一个 Hart 仍能读取旧页面。问题应归到哪个测试类别？
+参考要点：两者可能共享同一个编码错误。Oracle 应独立实现，并使用规范向量、边界用例和交叉审查避免共因失效。
 
-5\. 为什么对 Smmpt43 需要分别测试一个 Leaf 中的 16 个 4KB 页面？
+3. 如何设计测试证明 SMMPT 的 Load Deny 生效，而不是 Linux 页表提前触发 Page Fault？
 
-6\. DMA Test 只验证设备无法访问错误 IOVA，是否足以证明 I/O MPT 隔离正确？
+参考要点：确保 VA→PA 映射有效，并控制 PMP/PMA 等其他因素，使 MPT 是主要拒绝条件；捕获正确的 Access Fault，记录翻译后的 PA 与 MPTE，并验证内存未被读取。
 
-7\. 多 Hart Race Test 为什么必须引入 Permission Transition Completion 的概念？
+4. 一次 Revoke 返回 Success 后，另一个 Hart 仍能读取旧页面。问题应归到哪个测试类别？
 
-8\. 某个 Negative Test 返回预期异常，但测试结束后 Secure Memory 被修改了。这应当如何判定？
+参考要点：属于权限生命周期与并发同步的安全失败。需要检查 Revoke Completion 的定义、跨 Hart 同步、旧缓存权限、并发访问窗口及可能存在的 I/O 访问。
 
-9\. 如何评估 SMMPT 的性能开销而不受 Cache、CPU 频率和其他平台机制干扰？
+5. 为什么对 Smmpt43 需要分别测试一个 Leaf 中的 16 个 4KB 页面？
 
-10\. 如果要求对 SMMPT 项目签署安全交付验收报告，你最看重哪五份证据？
+参考要点：普通最底层 MPTE 含 16 组独立 XWR 权限。任意 Slot 选择、位移或边界错误都可能扩大权限，因此测试应覆盖全部 Slot、权限组合及相邻 MPTE。
 
-显示 10 道题的参考答案
+6. DMA Test 只验证设备无法访问错误 IOVA，是否足以证明 I/O MPT 隔离正确？
+
+参考要点：不够。错误 IOVA 可能被 IOMMU 地址转换拒绝。还必须测试 IOVA 有效、转换到的 PA 有效但 I/O MPT 禁止访问的情况，并确认拒绝来源。
+
+7. 多 Hart Race Test 为什么必须引入 Permission Transition Completion 的概念？
+
+参考要点：权限更新、内存可见性、各 Hart MPT Cache 同步和 DMA 完成不是同一瞬间。Completion 定义了何时允许调用方安全地依赖新权限。
+
+8. 某个 Negative Test 返回预期异常，但测试结束后 Secure Memory 被修改了。这应当如何判定？
+
+参考要点：FAIL。安全属性不仅要求异常类型符合预期，还要求越权操作没有产生不允许的可观察副作用。需要区分测试中其他合法主体的写入。
+
+9. 如何评估 SMMPT 的性能开销而不受 Cache、CPU 频率和其他平台机制干扰？
+
+参考要点：建立基线，控制环境变量，分开测量访存、MPT 更新、Fence、Remote Synchronization、Domain Switching，并使用重复采样、分位数和统计分析。
+
+10. 如果要求对 SMMPT 项目签署安全交付验收报告，你最看重哪五份证据？
+
+参考要点：规范和威胁模型的映射、架构及权限覆盖矩阵、负向访问及 DMA 测试证据、多 Hart 撤销同步的完成性验证、可重现构建/版本/日志与未解决风险清单。
+
 
 本章掌握标准： 能为一个有真实安全隔离要求的 RISC-V SoC 设计从 Reference Model、架构测试、集成测试到多 Hart/DMA 安全验证的完整体系，并能够向架构评审委员会解释每一项测试究竟证明了什么、没有证明什么。
 

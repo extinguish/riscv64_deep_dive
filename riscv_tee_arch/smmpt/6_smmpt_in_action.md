@@ -10,7 +10,7 @@ RISC-V SMMPT Architecture & Engineering · Final Chapter
 
 现在我们要完成一项更接近真实芯片研发工作的任务：
 
-假设我们是 RISC-V Server SoC 的 Security Architect，需要从零设计一套支持 Linux + OP-TEE 的 Supervisor Domain 隔离系统。我们应该如何做？
+**假设我们是 RISC-V Server SoC 的 Security Architect，需要从零设计一套支持 Linux + OP-TEE 的 Supervisor Domain 隔离系统。我们应该如何做？**
 
 与前面章节不同，本章不再以一个寄存器、一条指令或一个软件模块为中心，而是以完整系统设计为中心。
 
@@ -34,19 +34,7 @@ RISC-V SMMPT Architecture & Engineering · Final Chapter
 
 目前应以 v0.9 系列公开规范作为本章的主要参考，但不能将其视为已经完成全部产业化验证的稳定 ABI。2026 年 10 月的工作组记录仍涉及 Bare Mode 与 I/O MPT 等实现问题。
 
-[image](https://www.google.com/s2/favicons?domain=https://riscv.atlassian.net\&sz=32)
-
-RISC-V Tech Hub+2
-
-
-
 软件方面有一个很值得关注的进展：2026 年 10 月 31 日，OpenSBI 社区出现了 `[RFC PATCH v6 0/6] Add Smsd supervisor domain protection` 系列，提供了与 SBI Domain 结合的 MPT 管理和 Hart 配置代码，但作者明确指出，v0.9 对应的 QEMU 适配和多 Domain 测试仍需继续完善。因此，本章会引用这些真实实现，同时把尚未完成的 OP-TEE 集成描述为参考架构设计，而不是声称已有完整上游产品。
-
-[image](https://www.google.com/s2/favicons?domain=https://lore-kernel.gnuweeb.org\&sz=32)
-
-lore-kernel.gnuweeb.org
-
-
 
 本章中采用以下标记：
 
@@ -81,6 +69,8 @@ lore-kernel.gnuweeb.org
 这是一个参考平台配置，不表示上述组件只要存在就必然能够共同工作。例如，IOMMU 支持并不等于已经具备完整的 I/O MPT Checker。
 
 ### 20.1.2 目标系统架构
+
+![](img/smmpt_real_arch.png)
 
 参考架构图：展示信任管理层、两个 S-mode Domain 及硬件保护层。并非严格的总线连接图；实际 CPU、IOMMU、I/O MPT Checker 的位置取决于 SoC 设计。
 
@@ -187,12 +177,6 @@ Reduce TCB，并不是简单地减少代码量，而是减少哪些代码一旦�
 
 同样，SMMPT 只负责访问权限，不等于提供内存加密、缓存侧信道隔离或远程证明。规范明确将内存加密等能力视为独立于该访问控制机制的技术。
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
-
-
 ### 20.2.4 定义必须始终成立的安全不变量
 
 我建议在架构设计文档中明确以下八条不变量。
@@ -234,15 +218,9 @@ GitHub+1
 
 例如，一次来自 PCIe DMA 的事务需要经过 I/O Domain Classifier 的识别，而不能假设把某个 Hart 的 `SDID=2` 直接发送到总线就足够了。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
-
 因此参考设计中会维护两类标识：
 
-```
+```cpp
 typedef uint32_t domain_handle_t; /* RDSM 全局逻辑标识 */
 
 /* 仅作为设计示例 */
@@ -277,7 +255,7 @@ struct domain_mapping {
 
 我建议 RDSM 至少维护以下结构。
 
-```
+```cpp
 /* 参考设计：非现有 OpenSBI 结构定义 */
 
 struct secure_domain {
@@ -312,7 +290,7 @@ struct secure_domain {
 
 因此：
 
-```
+```bash
 Supervisor Domain
     |
     +-- Memory Access Policy
@@ -345,7 +323,7 @@ Supervisor Domain
 
 假设 DDR：
 
-```
+```bash
 DDR Base : 0x0000_0000_8000_0000
 DDR Size : 16 GiB
 DDR End  : 0x0000_0004_8000_0000
@@ -360,33 +338,7 @@ DDR End  : 0x0000_0004_8000_0000
 | Shared Memory  | `0xA200_0000` | 64 MiB  | Linux ↔ OP-TEE             |
 | Linux Memory   | `0xA600_0000` | 剩余 DDR  | Linux Kernel、Userspace     |
 
-16 GiB DDR 物理地址空间示意（不按比例）
-
-RDSM / MPT
-
-32 MiB
-
-0x8000_0000 – 0x8200_0000
-
-OP-TEE Private
-
-512 MiB
-
-0x8200_0000 – 0xA200_0000
-
-Shared Memory
-
-64 MiB
-
-0xA200_0000 – 0xA600_0000
-
-Linux DDR
-
-剩余约 15.41 GiB
-
-0xA600_0000 – 0x4_8000_0000
-
-示例中的区域以半开区间 [start, end) 表示。实际系统还需要另外配置 MMIO、SRAM、Secure Peripheral 等地址范围。
+![](img/ddr_region_split.png)
 
 这里划分了 64 MiB 固定 Shared Memory，但这并不意味着以后只能采用静态共享。
 
@@ -415,19 +367,19 @@ Linux DDR
 
 例如，假设 OP-TEE Private Memory 中有一段：
 
-```
+```bash
 Physical Address: 0x8300_0000
 ```
 
 Linux Domain 的 MPT：
 
-```
+```bash
 0x8300_0000 -> NO ACCESS
 ```
 
 OP-TEE Domain 的 MPT：
 
-```
+```bash
 0x8300_0000 -> RW-
 ```
 
@@ -449,12 +401,6 @@ OP-TEE Domain 的 MPT：
 
 规范中的 Smmpt43 使用 43-bit 地址空间，并通过三层表及扩展权限编码降低保护表的内存开销。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
-
 为什么不直接选择 Smmpt52？
 
 因为更大的物理地址空间通常意味着更多层的 Table Walk、更大的映射结构以及更复杂的硬件实现。
@@ -471,7 +417,7 @@ RDSM 需要 MPT 保护 OP-TEE，但 MPT 本身又存放在物理内存里。
 
 因此，我们把 MPT Table Pool 放在 Root-owned Memory：
 
-```
+```bash
 Root Firmware Region
     |
     +-- RDSM Text / RO Data
@@ -484,7 +430,7 @@ Root Firmware Region
 
 从安全策略看：
 
-```
+```bash
 Linux        -> MPT Pool: Deny
 OP-TEE       -> MPT Pool: Deny
 RDSM M-mode  -> MPT Pool: Authorized
@@ -494,19 +440,13 @@ RDSM M-mode  -> MPT Pool: Authorized
 
 规范明确要求，MPT Walk 本身的访问要通过相应的 PMP/PMA 检查。因此不能简单地把 MPT Pool 对所有访问一律关闭，否则硬件也可能无法正常读取 MPTE。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
-
 正确设计是：阻止 S-mode 直接访问，而允许所需的 M-mode 隐式 Table Walk 访问。
 
 ### 20.4.5 初始化 MPT 的算法
 
 一个简化的初始化流程如下：
 
-```
+```cpp
 /* 参考伪代码：所有函数均为设计接口 */
 
 int init_domain_mpt(struct secure_domain *dom)
@@ -561,7 +501,7 @@ int init_domain_mpt(struct secure_domain *dom)
 
 在一个普通 RISC-V Linux 系统中，我们可能主要关注：
 
-```
+```bash
 ROM → OpenSBI → U-Boot/UEFI → Linux
 ```
 
@@ -571,24 +511,7 @@ ROM → OpenSBI → U-Boot/UEFI → Linux
 
 因此我们将启动过程分成六个阶段。
 
-1. Stage 0 — Hardware Reset / RSS
-
-   初始化 Root of Trust，验证后续 Firmware、初始化密钥和安全生命周期状态。
-2. Stage 1 — Early M-mode
-
-   初始化 Root Stack、PMP/Smepmp、可信内存布局以及早期异常处理。
-3. Stage 2 — RDSM / MPT Initialization
-
-   探测 Smsd 能力，分配 MPT，建立默认拒绝的 Domain 权限，初始化资源管理元数据。
-4. Stage 3 — Trusted Domain Initialization
-
-   创建 OP-TEE Domain，配置 Private Memory、Secure Device 和初始执行上下文，启动 OP-TEE。
-5. Stage 4 — Normal Domain Initialization
-
-   创建 Linux Domain，建立共享内存与普通外设权限，启动 UEFI，再进入 Linux。
-6. Stage 5 — Multi-Hart Bring-up
-
-   逐 Hart 初始化 Domain Context、MPT 状态和 Interrupt Routing，完成 SMP 启动与运行期策略锁定。
+![](img/smmpt_boot_stage.png)
 
 这里的启动顺序是本章的一种参考方案，不是规范规定的唯一顺序。
 
@@ -598,7 +521,7 @@ ROM → OpenSBI → U-Boot/UEFI → Linux
 
 那么启动时必须有一条可信关系：
 
-```
+```bash
 Hardware RoT
     |
     +-- Verify RDSM Image
@@ -629,7 +552,7 @@ Secure Boot 解决的是可信软件从哪里来；SMMPT 解决的是可信软�
 
 它增加了以下主要源码：
 
-```
+```bash
 OpenSBI
 ├── include/sbi/
 │   └── sbi_hart_mpt.h
@@ -653,7 +576,7 @@ RFC 中最重要的三个变化是：
 
 其中真实出现的函数包括：
 
-```
+```cpp
 sbi_mpt_init();
 
 sbi_mpt_hart_activate(sdid);
@@ -665,15 +588,9 @@ sbi_mpt_query_access(sdid, pa, &xwr);
 
 这些是 RFC 中的实现接口，而不是已经标准化的跨 Domain SBI ABI。
 
-[image](https://www.google.com/s2/favicons?domain=https://lore-kernel.gnuweeb.org\&sz=32)
-
-lore-kernel.gnuweeb.org
-
-
-
 特别值得关注的是 `sbi_mpt_hart_activate()` 的逻辑。RFC 的关键路径可概括为：
 
-```
+```cpp
 /* 以下为真实 RFC 代码逻辑的缩写 */
 
 dom = sbi_mpt_domain_get(sdid);
@@ -693,19 +610,13 @@ sbi_mpt_fence_sdid(sdid);
 
 实际函数还检查控制器状态、Domain 有效性，并维护 Per-Hart Scratch 数据。
 
-[image](https://www.google.com/s2/favicons?domain=https://lore-kernel.gnuweeb.org\&sz=32)
-
-lore-kernel.gnuweeb.org
-
-
-
 注意，完整的 Domain Switch 还需要处理其他 CPU 上下文，不能把这个函数单独等同于完整切换实现。
 
 ### 20.5.4 关键 CSR 配置
 
 在我们的参考平台上：
 
-```
+```bash
 Domain A:
     SDID     = 1
     MPT ROOT = MPT_ROOT_A
@@ -721,7 +632,7 @@ Domain B:
 
 从架构层面看：
 
-```
+```bash
 mmpt
     |
     +-- MODE
@@ -737,19 +648,13 @@ RDSM 不应在未验证新状态和执行必要同步之前，就直接返回到
 
 另外要注意：`mmpt` 对有效特权模式为 M 的访问不执行普通的 MPT 权限查找。因此不能认为一张 MPT 可以独立约束 RDSM 自身的全部行为。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
-
 ### 20.5.5 多 Hart 启动时如何保证安全？
 
 假设 Hart 0 完成初始化，另外 15 个 Hart 还没有启动。
 
 一个危险实现是：
 
-```
+```bash
 Hart 0:
     MPT 已初始化
     Linux 已启动
@@ -763,7 +668,7 @@ Hart 1:
 
 参考设计要求：
 
-```
+```bash
 Secondary Hart Wakeup
     |
     v
@@ -804,7 +709,7 @@ mret → S-mode
 
 假设 Hart 3 正在运行 Linux：
 
-```
+```bash
 Hart 3
 
 Privilege : S-mode
@@ -817,7 +722,7 @@ satp      : Linux Page Table
 
 最终 Hart 3 可能需要变为：
 
-```
+```bash
 Hart 3
 
 Privilege : S-mode
@@ -865,7 +770,7 @@ Linux Domain → OP-TEE Domain（同一 Hart）
 
 可以设计如下 Per-Hart Context：
 
-```
+```cpp
 /* 参考伪代码：省略扩展 CSR 和安全管理细节 */
 
 struct supervisor_context {
@@ -898,7 +803,7 @@ struct supervisor_context {
 
 我们把切换设计成 M-mode 中的一个受控事务。
 
-```
+```cpp
 /* 架构伪代码，不是现有 OpenSBI 的实际函数 */
 
 int rdsm_switch_domain(struct hart_state *hart,
@@ -960,7 +865,7 @@ int rdsm_switch_domain(struct hart_state *hart,
 
 一个简化的汇编骨架：
 
-```
+```bash
 /*
  * 架构示例：
  * t0 = target mmpt CSR value
@@ -1003,24 +908,18 @@ int rdsm_switch_domain(struct hart_state *hart,
 
 因此，这段代码只能理解为最终进入 S-mode 的关键指令骨架，不能直接作为可执行的完整安全切换例程。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
-
 ### 20.6.6 一个真实 OpenSBI 源码参考
 
 OpenSBI 已经存在 `lib/sbi/sbi_domain_context.c`，其中包括：
 
-```
+```cpp
 sbi_domain_context_enter()
 sbi_domain_context_exit()
 ```
 
 以及内部的：
 
-```
+```cpp
 switch_to_next_domain_context()
 ```
 
@@ -1028,17 +927,11 @@ switch_to_next_domain_context()
 
 这非常适合用于研究 SMMPT 集成中的 Context Switch。
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub
-
-
-
 但需要注意，它是 OpenSBI 的通用 Domain Context 框架，而不是一份已经完成 OP-TEE/Smsd 所有安全审计的 RDSM 参考实现。
 
 我建议重点研究下面这条代码关系：
 
-```
+```bash
 sbi_domain_context_enter()
     |
     v
@@ -1082,7 +975,7 @@ Arm OP-TEE 常见方案使用 SMC 和 Secure Monitor。
 
 ### 20.7.2 完整调用时序
 
-```
+```bash
 Linux Userspace
     |
     | TEEC_InvokeCommand()
@@ -1144,7 +1037,7 @@ Linux Userspace
 
 假设 Linux 传入：
 
-```
+```bash
 request_pa = 0xA200_1000
 request_size = 0x1000
 ```
@@ -1186,7 +1079,7 @@ request_pa = 0x8300_0000
 
 例如 OP-TEE 收到一个 Buffer：
 
-```
+```cpp
 struct tee_request {
     uint32_t cmd;
     uint32_t flags;
@@ -1205,7 +1098,7 @@ struct tee_request {
 
 假设 OP-TEE 执行：
 
-```
+```cpp
 if (req->length <= MAX_LEN) {
     memcpy(dst, req->buffer, req->length);
 }
@@ -1229,7 +1122,7 @@ length = 0xFFFFFFFF
 
 安全侧应当采用固定边界检查并复制到可信私有内存的策略：
 
-```
+```cpp
 /* 参考伪代码 */
 
 struct tee_request local;
@@ -1285,7 +1178,7 @@ Physical Mapping： 某个 Domain 的页表是否将这块内存映射到了其�
 
 例如：
 
-```
+```bash
 Physical Page P
 
 Owner:
@@ -1344,7 +1237,7 @@ Domain B MPT:
 
 一个天真的实现可能是：
 
-```
+```cpp
 mpt_set_permission(domain_a, P, NO_ACCESS);
 mpt_set_permission(domain_b, P, READ_WRITE);
 ```
@@ -1452,17 +1345,11 @@ Hart 0 (RDSM)
 
 这里还必须解决正在 Stop/Suspend 的 Hart 如何在 Resume 时完成补充同步，以及 `MFENCE.PA` 对 MPTE 非 Leaf 变化和 SDID 复用的具体要求。不能把所有 MPT 更新都简化为对单个 PA 的 Leaf Fence。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
-
 ### 20.8.6 用两个版本号解决什么问题？
 
 我建议在软件架构中引入：
 
-```
+```cpp
 struct memory_object {
     uint64_t object_id;
 
@@ -1512,7 +1399,7 @@ object_id=100, generation=8
 
 假设：
 
-```
+```bash
 Linux CPU -> OP-TEE DDR
 ```
 
@@ -1520,7 +1407,7 @@ Linux CPU -> OP-TEE DDR
 
 但 Linux 可以控制一块 DMA-capable 设备：
 
-```
+```bash
 Linux
    |
    v
@@ -1540,7 +1427,7 @@ OP-TEE DDR
 
 理想的 I/O MPT 流程：
 
-```
+```bash
 DMA Request
     |
     | Requester / Device Identity
@@ -1564,12 +1451,6 @@ DDR
 ```
 
 规范中的 I/O MPT Checker 逻辑上包含 Supervisor Domain Classifier（SDCL）和 MPT Check 两部分，并明确指出 DMA 设备可以在其所属 Supervisor Domain 未被任何 Hart 调度时持续运行。因此，对应的 I/O 权限检查不能简单依赖当前 Hart 的 `mmpt`。
-
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
 
 这里最需要检查的不是“有没有 IOMMU”，而是三件事：
 
@@ -1603,7 +1484,7 @@ GitHub
 
 假设：
 
-```
+```bash
 Secure Crypto
     |
     v
@@ -1626,12 +1507,6 @@ OP-TEE Domain
 二者不能当作同一种标识。
 
 当 RDSM 切换 Domain 时，除了 `mmpt`，还可能需要更新 `msdcfg.SIDN`，确保目标 S-mode 访问的是正确的 IMSIC Interrupt File。规范还讨论了 `mideleg`、`hgeip/hgeie` 等与中断委托有关的状态。
-
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
 
 ### 20.9.5 如果没有 Smsdia 怎么办？
 
@@ -1807,7 +1682,7 @@ Batch Synchronization
 
 我建议把 M-mode 侧的软件分成以下层次：
 
-```
+```bash
                  RDSM / Security Manager
                            |
           +----------------+----------------+
@@ -1863,7 +1738,7 @@ Hardware Backend
 
 ### 20.11.2 推荐的 RDSM 内部 API
 
-```
+```cpp
 /* 设计接口：不是标准 SBI API */
 
 struct rdsm_memory_desc {
@@ -1932,12 +1807,6 @@ mpt_set_permission(arbitrary_domain,
 
 现有 OpenSBI Domain 文档描述了 Domain、Region、Assigned Hart、Boot Hart、下一阶段入口等基础抽象。这些可以被复用，但新的安全策略、内存所有权和跨 Domain 通信仍需要补充。
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
-
-
 尤其值得研究 RFC 中的：
 
 ```
@@ -1949,12 +1818,6 @@ sbi_mpt_unshare_region()
 ```
 
 这些函数已经开始体现动态 MPT 管理思路。
-
-[image](https://www.google.com/s2/favicons?domain=https://lore-kernel.gnuweeb.org\&sz=32)
-
-lore-kernel.gnuweeb.org
-
-
 
 不过，我建议在阅读源码时追问：
 
@@ -2012,7 +1875,7 @@ SMMPT 负责 Domain 之间的物理访问控制。
 
 例如提供：
 
-```
+```cpp
 /* 设计示例 */
 
 struct tee_domain_transport_ops {
@@ -2094,7 +1957,7 @@ TEE Transport
 
 更合理的测量方法是：
 
-```
+```bash
 Batch Size:
     1 / 4 / 16 / 64 / 128 / 512 pages
 
@@ -2137,7 +2000,7 @@ Metrics:
 
 首先保证基本软件链正常：
 
-```
+```bash
 [PASS] RDSM Initialization
 [PASS] Linux Domain Creation
 [PASS] OP-TEE Domain Creation
@@ -2173,17 +2036,11 @@ Metrics:
 
 例如，MPT 权限失败通常表现为对应访问类型的 Access Fault，而不是把它当作普通的页表 Page Fault。实际 SoC 还需要提供足够的诊断信息来区分 MPT、PMP、PMA 等可能来源。
 
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
-
 ### 20.13.3 Fault Injection：验证最容易出现漏洞的边界
 
 假设 RDSM 正在执行：
 
-```
+```bash
 Revoke Page P
     |
     v
@@ -2219,7 +2076,7 @@ Update Ownership
 
 在具备 RTL 或硬件跟踪能力的环境中，应该观察：
 
-```
+```bash
 Hart / Domain ID
     |
     v
@@ -2237,7 +2094,7 @@ Interconnect Transaction
 
 对 DMA 还要观察：
 
-```
+```bash
 Requester Identity
     |
     v
@@ -2268,7 +2125,7 @@ DDR Transaction
 
 规范一致性测试可能检查：
 
-```
+```bash
 When MPTE.XWR = 000:
     Load must fault.
 ```
@@ -2332,7 +2189,7 @@ When Domain A loses ownership:
 
 如果将本章真正落实成项目文档，我建议输出以下内容：
 
-```
+```bash
 SMMPT_OPTEE_ARCHITECTURE/
 |
 +-- 01_System_Requirements
@@ -2367,12 +2224,6 @@ SMMPT_OPTEE_ARCHITECTURE/
 建议先独立思考，再阅读参考答案。
 
 技术校正：20.4.3 中有关 Smmpt43 Leaf MPTE 的描述应精确为：每个最低层非 NAPOT Leaf MPTE 包含 16 组 XWR 权限，每组对应一个 4 KiB Page，共覆盖 64 KiB。规范中的 `NUMPGINRANGE=4` 指的是选择 16 组权限需要 4 个索引位，而不是只包含 4 个页面。
-
-[image](https://www.google.com/s2/favicons?domain=https://raw.githubusercontent.com\&sz=32)
-
-GitHub
-
-
 
 ### Q1. 物理地址权限查询：为什么 Linux 能建立页表映射，却仍然无法访问 OP-TEE 内存？
 
