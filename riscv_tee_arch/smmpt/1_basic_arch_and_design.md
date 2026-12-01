@@ -15,14 +15,14 @@ Part I · 架构基础与设计哲学 · Chapter 01–03
 完成 Part I 后，应当具备以下能力：
 
 1. 能从安全威胁模型出发，解释 PMP 为什么难以支撑大规模、动态的 Supervisor Domain 隔离。
-2. 能清晰区分 Privilege Isolation、Address Space Isolation 和 Security Domain Isolation。
+2. 能清晰区分 `Privilege Isolation`、`Address Space Isolation` 和 `Security Domain Isolation`。
 3. 能分析 `satp`、`hgatp`、PMP、SPMP、MPT、IOMMU 的职责边界。
 4. 能解释 SMMPT 在整个 CPU Memory Access Pipeline 中的作用。
 5. 能理解 Supervisor Domain、RDSM、SDSM 和 SDID 的架构关系。
 6. 能初步设计一个 Linux + OP-TEE 双 Domain 的 RISC-V SoC 安全模型。
 7. 面对具体的安全漏洞或访问异常，能够判断问题应从哪个架构层次开始排查。
 
-规范基线： 采用 RISC-V Supervisor Domain Access Protection 公开规范 v0.9.0（2026 年 8 月 19 日发布）。在这一版本中，`Smsd` 是 Supervisor Domains 扩展，包含 `mmpt`、`msdcfg` 以及 MPT 机制；`Smmpt` 用于指称其中的内存保护表机制及相应模式。目前该公开版本尚不应视为正式批准的 Ratified 版本。
+规范基线： 采用 RISC-V Supervisor Domain Access Protection 公开规范 v0.9.0（2026 年 8 月 19 日发布）。在这一版本中，`Smsd` 是 Supervisor Domains 扩展，包含 `mmpt`、`msdcfg` 以及 `MPT` 机制；`Smmpt` 用于指称其中的内存保护表机制及相应模式。目前该公开版本尚不应视为正式批准的 Ratified 版本。
 
 # Chapter 01 — 为什么 RISC-V 需要 SMMPT？
 
@@ -30,7 +30,7 @@ Part I · 架构基础与设计哲学 · Chapter 01–03
 
 ## 1.1 从一个真实的安全需求开始
 
-假设我们正在设计一颗 RISC-V Server SoC，硬件配置如下：
+假设我们正在设计一颗 `RISC-V Server SoC`，硬件配置如下：
 
 | 组件         | 配置                                |
 | ---------- | --------------------------------- |
@@ -203,7 +203,7 @@ Privilege Level 描述软件具备什么级别的控制能力，却不直接描�
 
 对于硬件架构也是一样：
 
-```
+```bash
 Privilege Level:
     S-mode == S-mode
 
@@ -362,7 +362,7 @@ PMP 的基本描述单位是物理地址区域（Region）。
 
 例如：
 
-```
+```bash
 Entry 0 : Region A
 Entry 1 : Region B
 Entry 2 : Region C
@@ -380,7 +380,7 @@ Entry 3 : Region D
 
 ### 1.4.2 为什么不直接增加 PMP Entry 数量？
 
-我们可以设想增加到 256、1024，甚至更多。
+我们可以设想增加到 `256`、`1024`，甚至更多。
 
 但需要注意，PMP 是配置在 Hart 上的硬件保护机制。
 
@@ -474,7 +474,7 @@ Hart 15   OP-TEE
 2. 处理正在执行或尚未完成的访问。
 3. 在所有相关 Hart 上撤销旧权限。
 4. 确保权限更新已经成为硬件实际使用的状态。
-5. 处理数据清理、缓存及其他平台相关要求。
+5. 处理数据清理、`缓存`及其他平台相关要求。
 6. 为 OP-TEE 建立新的访问权限。
 7. 向软件报告内存转移完成。
 
@@ -482,7 +482,7 @@ Hart 15   OP-TEE
 
 如果频繁执行这样的操作，成本就会不断积累。
 
-还要特别注意，PMP Lock 机制及 Smepmp 的扩展策略可能限制某些配置的运行时修改。因此动态系统必须在 Boot 阶段正确设计可变与不可变的保护边界。
+还要特别注意，`PMP Lock` 机制及 `Smepmp` 的扩展策略可能限制某些配置的运行时修改。因此动态系统必须在 Boot 阶段正确设计可变与不可变的保护边界。
 
 ### 1.5.2 PMP 的局限其实是数据结构与管理方式的问题
 
@@ -503,7 +503,7 @@ RISC-V 需要的是一种：
 
 - 能够描述大量非连续物理页面；
 - 可以通过内存中的数据结构动态维护；
-- 不必为每个页面提供独立 PMP CSR；
+- 不必为每个页面提供独立 `PMP CSR`；
 - 能够随着 Domain 运行状态选择不同权限映射；
 - 可以由 M-mode 统一管理的物理访问控制机制。
 
@@ -519,7 +519,7 @@ RISC-V 需要的是一种：
 
 以 Sv39 为例：
 
-```
+```bash
 Virtual Address
       |
       v
@@ -602,9 +602,9 @@ MPT_TEE[PA] = Read + Write
 
 这样即使 Linux 能通过自己的页表得到 `PA=0xC000_1000`，它仍然不能完成对这块内存的访问。
 
-MPT 从物理地址出发进行权限查询，不依赖 Linux 对自身页表的诚实配置。
+`MPT` 从物理地址出发进行权限查询，不依赖 Linux 对自身页表的诚实配置。
 
-这正是将访问控制放在 OS 控制边界之外的意义。公开规范也明确指出，MPT 不执行地址转换，而是根据物理地址提供访问权限。
+这正是将访问控制放在 OS 控制边界之外的意义。公开规范也明确指出，**MPT 不执行地址转换**，而是根据物理地址提供访问权限。
 
 ### 1.6.3 MPT 与 Page Table 相似，但控制权完全不同
 
@@ -612,15 +612,15 @@ MPT 从物理地址出发进行权限查询，不依赖 Linux 对自身页表的
 | ----- | -------------------------- | --------------------------- |
 | 输入    | 虚拟地址或 Guest PA             | Supervisor Physical Address |
 | 目的    | 地址转换与访问权限                  | Domain 级物理权限检查              |
-| 根表寄存器 | `satp` / `vsatp` / `hgatp` | `mmpt`                      |
+| `根表寄存器` | `satp` / `vsatp` / `hgatp` | `mmpt`                      |
 | 典型管理者 | OS / Hypervisor            | M-mode `RDSM`                 |
 | 查询结果  | 目标地址及权限                    | R/W/X 权限                    |
-| 缓存    | TLB                        | MPT 相关权限缓存                  |
+| 缓存    | `TLB`                        | `MPT 相关权限缓存`                  |
 | 安全边界  | OS/VM 内部                   | Supervisor Domain 之间        |
 
 这里最重要的不是数据结构，而是控制权。
 
-Linux 可以修改自己的 Page Table，却不能修改受 RDSM 保护的 `MPT`。
+Linux 可以修改自己的 Page Table，却不能修改受 `RDSM` 保护的 `MPT`。
 
 因此，Linux 的管理权限只在它被允许访问的物理资源范围内有效。
 
@@ -662,7 +662,7 @@ Linux 可以修改自己的 Page Table，却不能修改受 RDSM 保护的 `MPT`
 
 这是概念化的安全架构，而非要求每个产品都采用完全相同的软件分层。
 
-### 1.7.1 最根本的改变：从 Privilege-based Trust 转向 Domain-based Trust
+### 1.7.1 最根本的改变：从 Privilege-based Trust 转向 `Domain-based Trust`
 
 以前我们可能会认为：
 
@@ -709,10 +709,10 @@ Common TCB
 SMMPT 可以帮助实现物理内存访问控制，但不会自动提供：
 
 - Boot Image Authentication。
-- Remote Attestation。
+- `Remote Attestation`。
 - Memory Encryption。
 - DMA 隔离。
-- Secure Interrupt Routing。
+- `Secure Interrupt Routing`。
 - Secure Debug。
 - Side-channel Resistance。
 
@@ -720,7 +720,7 @@ SMMPT 可以帮助实现物理内存访问控制，但不会自动提供：
 
 因此：
 
-```
+```bash
 SMMPT != {完整的 Confidential Computing}
 ```
 
@@ -753,9 +753,9 @@ SMMPT 是其安全隔离基础之一，而不是整个 Confidential Computing �
 
 这样的系统更适合采用可扩展的、由 M-mode 管理的 MPT 结构。
 
-但 MPT 自身也带来代价：内存中的表结构需要额外存储空间，硬件需要执行 MPT Walk，并处理缓存一致性与权限更新同步问题。
+但 MPT 自身也带来代价：内存中的表结构需要额外存储空间，硬件需要执行 MPT Walk，并处理`缓存一致性`与`权限更新同步`问题。
 
-所以，SMMPT 并不是消除所有复杂性，而是把有限 Region 的配置问题，转化为可扩展的表管理与缓存同步问题。
+所以，`SMMPT` 并不是消除所有复杂性，而是把有限 Region 的配置问题，转化为可扩展的`表管理`与`缓存同步`问题。
 
 ### Chapter 01 总结
 
@@ -763,7 +763,7 @@ SMMPT 是其安全隔离基础之一，而不是整个 Confidential Computing �
 
 1. MMU 隔离的是由对应 OS/Hypervisor 管理的地址空间，不天然隔离两个互不信任的 S-mode OS。
 2. PMP 能实现 Supervisor Domain 之间的物理隔离，但在大量碎片化页面和动态重配置场景下扩展性有限。
-3. MPT 使用物理地址进行权限查询，由 RDSM 维护，普通 Supervisor 软件不能自行改变其安全边界。
+3. MPT 使用物理地址进行权限查询，由 `RDSM` 维护，普通 Supervisor 软件不能自行改变其安全边界。
 4. SMMPT 是内存访问控制机制，不等于完整 TEE，也不等于 Confidential Computing。
 
 ## Chapter 01 — Staff Engineer 级测试题
@@ -817,13 +817,13 @@ Q10. 假设 Linux 与 OP-TEE 已经通过 MPT 实现隔离，如何判断 TCB �
 
 # Chapter 02 — RISC-V 内存保护体系的全貌
 
-核心问题：MMU、PMP、SPMP、MPT 和 IOMMU 到底分别保护什么？它们如何组成完整的安全系统？
+核心问题：MMU、PMP、SPMP、MPT 和 `IOMMU` 到底分别保护什么？它们如何组成完整的安全系统？
 
 第一章我们通过安全需求推导出了 SMMPT。
 
 但实际 SoC 中还有许多看起来相似的内存保护组件：
 
-```
+```bash
 PMP
 Smepmp
 SPMP
@@ -856,7 +856,7 @@ I/O MPT Checker
 
 目标：防止普通应用程序互相访问内存。
 
-```
+```bash
 Linux Kernel
     |
     +-- Process A
@@ -878,7 +878,7 @@ Process A 不能直接访问 Process B 的 Private Memory。
 
 目标：防止一个 Guest OS 访问另一个 Guest OS 的内存。
 
-```
+```bash
 Hypervisor
     |
     +-- Guest VM A
@@ -900,7 +900,7 @@ RISC-V H-extension 提供 VS-stage 与 G-stage 地址转换。
 
 目标：让多个 OS/Hypervisor 相互独立，即使它们都拥有较高的 Supervisor 权限。
 
-```
+```bash
 M-mode RDSM
     |
     +-- Supervisor Domain A
@@ -920,7 +920,7 @@ M-mode RDSM
 | ----------------- | --------------------- | ----------- |
 | Process ↔ Process | MMU / SPMP            | OS          |
 | Guest ↔ Guest     | H-extension / G-stage | Hypervisor  |
-| Domain ↔ Domain   | PMP/Smepmp / MPT      | M-mode RDSM |
+| Domain ↔ Domain   | PMP/Smepmp / `MPT`      | M-mode `RDSM` |
 
 要特别强调：SPMP 并非 MMU 的必然替代物，H-extension 也没有自动解决 Host 对自身所管理 VM 的威胁。各种机制需要按照具体平台的能力和安全需求组合。
 
@@ -934,7 +934,7 @@ M-mode RDSM
 
 可以将其抽象为：
 
-```
+```bash
 satp
  |
  +-- MODE : Sv39 / Sv48 / ...
@@ -944,19 +944,19 @@ satp
 
 当 Linux 执行一条 Load 指令：
 
-```
+```bash
 ld a0, 0(a1)
 ```
 
 假设：
 
-```
+```bash
 a1 = 0xFFFF_FFC0_1000_0000
 ```
 
 MMU 使用当前地址转换上下文将虚拟地址转换为物理地址。
 
-```
+```bash
 VA = 0xFFFF_FFC0_1000_0000
           |
           v
@@ -981,7 +981,7 @@ CPU 随后依据 PTE 权限和其他相关保护条件确定访问是否被允�
 
 Linux 可以自行构造：
 
-```
+```bash
 PTE:
     V = 1
     R = 1
@@ -996,7 +996,7 @@ PTE:
 
 因此，真正的系统保护逻辑应当类似于：
 
-```
+```bash
 MMU:
    Is the VA mapping valid?
    Is this access allowed by the PTE?
@@ -1016,7 +1016,7 @@ MPT:
 
 考虑一台运行 KVM 的 RISC-V Server。
 
-```
+```bash
 HS-mode
     Linux / KVM
          |
@@ -1061,7 +1061,7 @@ HS-mode
 
 PMP 使用 Hart 上的寄存器指定物理区域权限。
 
-```
+```bash
 M-mode
    |
    +-- pmpcfgN
@@ -1093,7 +1093,7 @@ Smepmp（Enhanced PMP）主要改善 PMP 在 Machine-mode 安全控制方面的�
 
 因此：
 
-```
+```bash
 Smepmp != SMMPT
 ```
 
@@ -1123,7 +1123,7 @@ SMMPT 使用 MPT 来定义 Supervisor Domain 对物理地址的访问权限。
 
 在 `Smsd` 架构中，两个重要的 M-mode CSR 是：
 
-```
+```bash
 mmpt
    |
    +-- MODE
@@ -1170,7 +1170,7 @@ msdcfg
 
 假设 Linux Domain A 正在运行，并执行：
 
-```
+```bash
 ld a0, 0(a1)
 ```
 
@@ -1178,7 +1178,7 @@ CPU 需要访问 OP-TEE 的一块物理内存。
 
 概念流程如下：
 
-```
+```bash
                 CPU Load
                    |
                    v
@@ -1239,7 +1239,7 @@ MPT 检查的不只是最终显式 Load/Store 对应的页面；有效权限模�
 
 假设恶意 Linux 已成功建立如下映射：
 
-```
+```bash
 Linux VA
    |
    v
@@ -1302,7 +1302,7 @@ CPU
 
 而 DMA Engine 可能采用：
 
-```
+```bash
 DMA Engine
  |
  +-- Interconnect
