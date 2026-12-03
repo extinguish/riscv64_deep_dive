@@ -1139,7 +1139,7 @@ msdcfg
 其中：
 
 - `MODE` 选择 MPT 保护模式。
-- `PPN` 指向 MPT Root。
+- `PPN` 指向 `MPT Root`。
 - `SDID` 标识当前 Hart 上的 Supervisor Domain 上下文，尤其用于区分相关缓存状态。
 
 `Smmpt43`、`Smmpt52` 和 `Smmpt64` 是针对不同物理地址宽度的 MPT 模式。
@@ -1332,7 +1332,7 @@ IOMMU 可以执行设备侧地址转换与权限检查。
 
 例如：
 
-```
+```bash
 Device DMA Request
         |
         v
@@ -1362,7 +1362,7 @@ I/O MPT 机制将 Supervisor Domain 级物理访问保护扩展到设备路径�
 
 概念上：
 
-```
+```bash
 Device
    |
    v
@@ -1413,7 +1413,7 @@ RISC-V Supervisor Domain Access Protection 将 I/O MPT 作为独立的非 ISA �
 
 ### 情景 A：Linux 访问自己的内存
 
-```
+```bash
 Linux VA -> Linux PA
 
 PTE  : Allow
@@ -1425,7 +1425,7 @@ Result: Access Success
 
 ### 情景 B：Linux 访问 TEE Private Memory
 
-```
+```bash
 Linux VA -> TEE Private PA
 
 PTE  : Allow
@@ -1439,7 +1439,7 @@ Result: Access Fault
 
 ### 情景 C：OP-TEE 访问 Shared Memory
 
-```
+```bash
 TEE VA -> Shared PA
 
 PTE  : Allow
@@ -1451,7 +1451,7 @@ Result: Access Success
 
 ### 情景 D：Linux 使用 DMA 访问 TEE Private Memory
 
-```
+```bash
 DMA -> TEE Private PA
 
 CPU MPT: Not on this access path
@@ -1462,11 +1462,11 @@ Result: Must be denied by I/O policy
 
 如果没有 I/O 端隔离，便存在严重安全风险。
 
-### 情景 E：M-mode RDSM 访问 TEE 内存
+### 情景 E：M-mode `RDSM` 访问 TEE 内存
 
 通常 RDSM 需要有能力配置和管理各个 Supervisor Domain。
 
-在规范模型中，M-mode 的有效访问不会受到 `mmpt` 的普通 MPT 查询约束，但仍可能受到 PMP/Smepmp 及其他平台安全机制限制。
+在规范模型中，M-mode 的有效访问**不会**受到 `mmpt` 的普通 MPT 查询约束，但仍可能受到 PMP/Smepmp 及其他平台安全机制限制。
 
 所以不要把下面两句话混淆：
 
@@ -1487,7 +1487,7 @@ RDSM 是跨 Domain 隔离的可信管理者，这也意味着 RDSM 的漏洞具�
 
 例如：
 
-```
+```bash
 Non-secure World
     Linux
 
@@ -1522,6 +1522,7 @@ Arm CCA 中的 GPT/GPC 是更值得比较的机制。
 两者的设计思想接近，但 MPT 与 GPT 不是字段、权限模型或管理接口上的一一对应物。
 
 尤其不能把 RDSM 直接当成 RMM，或者把 SDID 直接等同于 Arm 的某个 Security State。
+> scguo: 那么RDSM和RMM的具体差异在哪里?
 
 ### 2.8.3 SMMPT 与 AMD SEV-SNP RMP
 
@@ -1599,9 +1600,9 @@ Q10. 比较 Arm CCA GPT/GPC、AMD SEV-SNP RMP 与 SMMPT。为什么不能简单�
 
 现在进入第三章。
 
-我认为这一章的重要程度甚至超过后面的 CSR 和 MPT Table Walk。
+我认为这一章的重要程度甚至超过后面的 `CSR` 和 `MPT Table Walk`。
 
-因为 Supervisor Domain 是架构概念，而 SMMPT 只是实现这种架构概念的关键硬件机制之一。
+因为 `Supervisor Domain` 是架构概念，而 `SMMPT` 只是实现这种架构概念的关键硬件机制之一。
 
 如果没有正确理解 Domain，后面很容易出现一个现象：
 
@@ -1611,7 +1612,7 @@ Q10. 比较 Arm CCA GPT/GPC、AMD SEV-SNP RMP 与 SMMPT。为什么不能简单�
 
 先看一个定义：
 
-Supervisor Domain 是一个由 M-mode 可信管理软件建立、拥有独立资源访问边界的 Supervisor 执行环境。
+`Supervisor Domain` 是一个由 M-mode 可信管理软件建立、拥有独立资源访问边界的 Supervisor 执行环境。
 
 一个 Domain 可以运行 OS、Hypervisor 或其他 Supervisor Software。
 
@@ -1619,7 +1620,7 @@ Supervisor Domain 是一个由 M-mode 可信管理软件建立、拥有独立资
 
 一个完整的 Domain 通常涉及：
 
-```
+```bash
 Supervisor Domain
     |
     +-- Execution Context
@@ -1658,7 +1659,7 @@ Supervisor Domain
 
 我们可以这样分配：
 
-```
+```bash
 Domain A: Linux
     Hart 0–11
 
@@ -1670,7 +1671,7 @@ Domain B: OP-TEE
 
 但是我们也可以让同一个 Hart 在不同时间运行不同 Domain。
 
-```
+```bash
 Time ──────────────────────────────────>
 
 Hart 0:
@@ -1684,7 +1685,7 @@ Hart 0:
 
 所以：
 
-```
+```bash
 Supervisor Domain != Physical Hart
 ```
 
@@ -1717,7 +1718,7 @@ Supervisor Domain != Physical Hart
 
 这是最重要的区分。
 
-```
+```bash
              Same Privilege Level
                     S-mode
                       |
@@ -1757,7 +1758,7 @@ Root Domain Security Manager
 
 那么当 Linux 被攻陷时，攻击者只需修改：
 
-```
+```bash
 MPT_Linux[TEE_Private_PA] = RW
 ```
 
@@ -1767,7 +1768,7 @@ MPT_Linux[TEE_Private_PA] = RW
 
 正确的管理关系应该是：
 
-```
+```bash
                 M-mode
                  RDSM
                   |
@@ -1792,7 +1793,7 @@ RDSM 管理 Domain 之间的信任边界。
 
 包括：
 
-```
+```bash
 Create Domain
     |
 Configure Resources
@@ -1809,10 +1810,10 @@ Destroy Domain
 包括：
 
 - 创建 MPT。
-- 初始化 MPT Root。
+- 初始化 `MPT Root`。
 - 配置 `mmpt`。
-- 更新 Memory Permission。
-- 管理 Private / Shared Memory。
+- 更新 `Memory Permission`。
+- 管理 `Private / Shared Memory`。
 - 执行必要的缓存同步。
 - 防止 Domain 访问 MPT 本身。
 
@@ -1841,7 +1842,7 @@ Destroy Domain
 
 - 拒绝非法访问请求。
 - 验证资源转移是否合法。
-- 维护 Domain 的 Trust Boundary。
+- 维护 Domain 的 `Trust Boundary`。
 - 处理安全违规。
 - 必要时终止或隔离异常 Domain。
 
@@ -1853,13 +1854,13 @@ Destroy Domain
 
 SDSM 全称：
 
-Supervisor Domain Security Manager
+`Supervisor Domain Security Manager`
 
 与 RDSM 不同，SDSM 是运行在 Supervisor Domain 内部、负责管理该 Domain 中工作负载的软件。
 
 例如：
 
-```
+```bash
 Domain A
     |
     +-- Linux Kernel  ← SDSM role
@@ -1881,7 +1882,7 @@ Linux 负责：
 
 对于 OP-TEE：
 
-```
+```bash
 Domain B
     |
     +-- OP-TEE Core  ← SDSM role
@@ -1900,7 +1901,7 @@ OP-TEE Core 负责：
 
 它可以维护本 Domain 内的地址空间和访问权限。
 
-但是，它不能仅凭自己的 S-mode 权限，直接修改其他 Domain 的 MPT。
+但是，它不能仅凭自己的 S-mode 权限，直接修改其他 `Domain` 的 `MPT`。
 
 ### 3.3.1 RDSM 与 SDSM 的本质区别
 
@@ -1938,7 +1939,7 @@ Domain 内部拥有更高的 Privilege Level，不意味着它在其他 Domain �
 
 在 `Smsd` 中，重要的机制是 `mmpt` CSR。
 
-```
+```bash
 mmpt CSR
     |
     +-- MODE
@@ -1958,7 +1959,7 @@ RDSM 将其 MPT Root 配置到 `mmpt.PPN`。
 
 概念上：
 
-```
+```bash
 Hart 0
     |
     +-- mmpt.PPN = MPT_Linux_Root
@@ -1968,7 +1969,7 @@ Hart 0
 
 当 Hart 切换到 OP-TEE Domain 时：
 
-```
+```bash
 Hart 0
     |
     +-- mmpt.PPN = MPT_TEE_Root
@@ -1986,11 +1987,11 @@ SDID（Supervisor Domain Identifier）用于标记当前 Hart 上与 Supervisor 
 
 SDID 并不是天然全局唯一的 Domain ID。
 
-规范明确指出，`mmpt.SDID` 是 Hart-local Identifier，不应直接用于标记对整个 SoC 全局可见的下游事务。
+规范明确指出，`mmpt.SDID` 是 `Hart-local Identifier`，不应直接用于标记对整个 SoC 全局可见的下游事务。
 
 例如：
 
-```
+```bash
 Hart 0:
     SDID = 1
     MPT  = Linux MPT
@@ -2002,7 +2003,7 @@ Hart 1:
 
 单纯从 `SDID=1` 不能推出两个 Hart 一定正在运行同一个全局 Domain。
 
-这是因为 SDID 的架构作用范围是 Hart 本地。
+这是因为 SDID 的架构作用范围是 `Hart 本地`。
 
 如果系统需要在 SoC Interconnect、IOMMU 或设备侧区分全局安全域，那么需要由平台定义相应的全局设备上下文关联机制，而不能直接假定把 Hart 的 SDID 放到所有总线事务中就能解决问题。
 
@@ -2010,7 +2011,7 @@ Hart 1:
 
 假设 Hart 0 曾经运行 Linux：
 
-```
+```bash
 SDID = 1
 
 Linux MPT:
@@ -2019,26 +2020,26 @@ Linux MPT:
 
 随后 Hart 0 切换到 OP-TEE：
 
-```
+```bash
 SDID = 2
 
 TEE MPT:
     PA_X = No Access
 ```
 
-由于 MPT Walk 可能需要访问内存中的多级表，硬件可能会缓存查询结果。
+由于 `MPT Walk` 可能需要访问内存中的`多级表`，硬件可能会缓存查询结果。
 
 所以缓存中的权限不能仅仅根据物理地址识别。
 
 还必须能区分不同的保护上下文，或者在上下文切换时通过正确的失效机制避免使用旧权限。
 
-SDID 的一个重要作用，就是帮助硬件区分这些 Hart-local 的 Domain 相关缓存状态。
+`SDID` 的一个重要作用，就是帮助硬件区分这些 `Hart-local` 的 Domain 相关`缓存状态`。
 
 ### 3.4.4 如果复用 SDID 会发生什么？
 
 假设：
 
-```
+```bash
 Old Domain
     SDID = 3
 
@@ -2060,7 +2061,7 @@ SDID 的实现位数并非固定为 6 位。
 
 这也说明：
 
-SDID 不应被简单理解成一个可以无限扩展、全局唯一的 OS ID。
+`SDID` 不应被简单理解成一个可以无限扩展、全局唯一的 `OS ID`。
 
 它是硬件保护上下文设计的一部分。
 
@@ -2068,7 +2069,7 @@ SDID 不应被简单理解成一个可以无限扩展、全局唯一的 OS ID。
 
 现在假设两个 Domain：
 
-```
+```bash
 Domain A: Linux
 Domain B: OP-TEE
 ```
@@ -2090,7 +2091,7 @@ Domain B: OP-TEE
 
 假设某页面属于 OP-TEE：
 
-```
+```bash
 Page P:
     Owner = TEE
 ```
@@ -2099,7 +2100,7 @@ Page P:
 
 但若 OP-TEE 希望将该页面临时共享给 Linux：
 
-```
+```bash
 Page P:
     Owner = TEE
 
@@ -2128,14 +2129,14 @@ RDSM 必须协调两者，使系统不发生不合法的资源授权。
 
 我们需要从：
 
-```
+```bash
 Linux = RW
 TEE   = ---
 ```
 
 转移为：
 
-```
+```bash
 Linux = ---
 TEE   = RW
 ```
@@ -2145,8 +2146,8 @@ TEE   = RW
 但真实系统必须解决：
 
 1. Linux 是否还有 Hart 正在访问这块内存？
-2. 是否有 DMA Transaction 尚未完成？
-3. 旧 MPT 权限是否已经从相关缓存中失效？
+2. 是否有 `DMA Transaction` 尚未完成？
+3. 旧 MPT 权限是否已经从相关`缓存`中失效？
 4. 旧数据是否需要清理？
 5. OP-TEE 何时才能安全获得访问权？
 6. 共享内存是否还存在旧别名或未撤销的授权？
@@ -2173,7 +2174,7 @@ TEE   = RW
 
 那么至少需要保护：
 
-```
+```bash
 Crypto Engine
     |
     +-- MMIO Register
@@ -2191,25 +2192,19 @@ Crypto Engine
 
 因此，需要系统性考虑：
 
-Memory Isolation
+Memory Isolation -> 通过 PMP/MPT 等机制实现。
 
-通过 PMP/MPT 等机制实现。
+Device Isolation -> 通过设备分配、MMIO 权限、IOMMU、I/O MPT 等机制实现。
 
-Device Isolation
+Interrupt Isolation -> 通过平台中断控制器和相关 Supervisor Domain Interrupt 扩展实现。
 
-通过设备分配、MMIO 权限、IOMMU、I/O MPT 等机制实现。
-
-Interrupt Isolation
-
-通过平台中断控制器和相关 Supervisor Domain Interrupt 扩展实现。
-
-Execution State Isolation
-
-由 RDSM Context Switching、CSR 管理和其他架构机制共同实现。
+Execution State Isolation -> 由 RDSM Context Switching、CSR 管理和其他架构机制共同实现。
 
 对于具有 AIA 的系统，还需要进一步分析 IMSIC、APLIC 与 Supervisor Interrupt Domain 之间的关系。
 
 不过这些都不能简单地归类为 SMMPT 本身的功能。SMMPT 主要解决其中的物理内存权限部分。
+
+> scguo: 关于smmpt和pmp之间的关系，我这里一直有一个疑惑，就是smmpt已经可以将不同的domain之间互相隔离了(通过MTP实现)，那么为什么还需要PMP? PMP 主要是用于什么场合?
 
 ## 3.7 多 Hart 系统中的 Domain 如何管理？
 
@@ -2217,7 +2212,7 @@ Execution State Isolation
 
 假设：
 
-```
+```bash
 Hart 0–7:
     Linux Domain
 
@@ -2236,7 +2231,7 @@ Hart 12–15:
 
 例如：
 
-```
+```bash
 Hart 0:
     mmpt = Linux Context
 
@@ -2270,7 +2265,7 @@ Supervisor Domain 是系统级资源隔离概念，但活动 Domain 的硬件保
 
 它们可以将 `mmpt.PPN` 指向同一个 OP-TEE MPT Root：
 
-```
+```bash
                 TEE MPT Root
                       |
          +------------+------------+
@@ -2285,7 +2280,7 @@ Supervisor Domain 是系统级资源隔离概念，但活动 Domain 的硬件保
 
 所以当 RDSM 修改 MPT 时，需要考虑哪些 Hart 已经缓存旧结果，以及如何让新保护策略在相关 Hart 上生效。
 
-这和 MMU TLB Shootdown 的设计思想具有相似性。
+这和 `MMU TLB Shootdown` 的设计思想具有相似性。
 
 ### 3.7.3 RDSM 是否负责 CPU Load Balancing？
 
