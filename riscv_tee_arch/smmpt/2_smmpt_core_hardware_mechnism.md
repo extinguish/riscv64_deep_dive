@@ -124,7 +124,7 @@ SMMPT 的答案是：
 
 这三个字段有联系，但不是相同的概念。
 
-例如，`Linux Domain` 与 `OP-TEE Domain` 可能都使用 `Smmpt43`，但是它们具有不同的 `SDID` 和 MPT Root。
+例如，`Linux Domain` 与 `OP-TEE Domain` 可能都使用 `Smmpt43`，但是它们具有不同的 `SDID` 和 `MPT Root`。
 
 两个 Domain 的示意配置
 
@@ -137,7 +137,7 @@ SMMPT 的答案是：
 
 > 假设两个 MPT Root 均位于可信 M-mode Firmware 管理的内存中。数字用于后文教学计算。
 
-当 Hart 从 Linux 切换到 OP-TEE 时，RDSM 需要将当前硬件保护上下文切换为 OP-TEE 的配置。
+当 Hart 从 Linux 切换到 OP-TEE 时，`RDSM` 需要将当前硬件保护上下文切换为 `OP-TEE` 的配置。
 
 但必须强调：
 
@@ -164,7 +164,7 @@ RV64 `mmpt` 位域布局
 | 51:44 | Reserved | 当前规范要求写零       |
 | 43:0  | PPN      | Root MPT 的物理页号 |
 
-注意，`SDID` 字段虽然在编码上有 6 bit，但硬件不必实现全部位。
+注意，`SDID` 字段虽然在编码上有 `6 bit`，但硬件不必实现全部位。
 
 规范将实际实现位数称为 `SDIDLEN`，最大为 6，最小甚至可以是 0。
 
@@ -199,7 +199,7 @@ RV64 下的 `MODE` 编码：
 实际上：
 
 - `Sv39` 的 39 bit 描述的是 Virtual Address Space。
-- `Smmpt43` 的 43 bit 描述的是 Supervisor Physical Address Space。
+- `Smmpt43` 的 43 bit 描述的是 `Supervisor Physical Address Space`。
 - `Sv39` 的叶节点用于完成地址转换及权限检查。
 - `Smmpt43` 的叶节点只提供物理地址的访问类型权限，不生成新的物理地址。
 
@@ -216,7 +216,7 @@ mmpt.MODE = Smmpt43
 
 两个模式不需要名称或地址位数一致，但必须满足平台实际地址能力和资源访问需求。
 
-另外，`Bare` 的含义不是关闭全部内存安全保护，而是当前不使用基于 MPT 的分页保护；PMP/Smepmp 仍有其独立作用。
+另外，`Bare` 的含义不是关闭全部内存安全保护，而是当前不使用基于 `MPT` 的分页保护；`PMP/Smepmp` 仍有其独立作用。
 
 在启用 `Smsd` 的架构中，MPT 和 e(PMP) 共同构成内存访问保护机制。
 
@@ -255,13 +255,15 @@ RootPA = mmpt.PPN << 12
 
 需要特别注意 `Smmpt64`：它的根表是 32 KiB，必须按 32 KiB 对齐，而其他 RV64 Smmpt 模式的根表是 4 KiB。相应地，Smmpt64 下 `mmpt.PPN[2:0]` 为零。
 
+> scguo: 这里说的"其他RV64 Smmpt模式"指的就是smmpt52和smmpt43, 和 MMU当中的Sv39/Sv48这些有明显的差异
+
 ## 4.7 `SDID`：为什么它不是全局 Domain ID？
 
 这是本章最重要的设计细节之一。
 
 假设系统有两个 Hart：
 
-```
+```bash
 Hart 0                       Hart 1
   |                             |
 SDID = 1                    SDID = 1
@@ -273,15 +275,15 @@ Linux Domain                OP-TEE Domain
 
 不一定。
 
-因为规范中 `mmpt.SDID` 是 Hart-local Identifier。
+因为规范中 `mmpt.SDID` 是 `Hart-local Identifier`。
 
-它标识的是该 Hart 本地可以缓存和区分的 Supervisor Domain 上下文，而不是 SoC 范围内的全局 Domain 身份。
+它标识的是该 Hart 本地可以缓存和区分的 `Supervisor Domain` 上下文，而不是 SoC 范围内的全局 Domain 身份。
 
 这和 `ASID`、`VMID` 有相似的设计思想。
 
 例如，Hart 内部可能存在：
 
-```
+```bash
 Translation / Permission Cache
 
 Key:
@@ -293,7 +295,7 @@ Value:
     Cached Translation / Permission
 ```
 
-这里仅是用于解释缓存隔离的概念模型，不要求实际硬件采用这个完全相同的 Cache Tag 结构。
+这里仅是用于解释缓存隔离的概念模型，不要求实际硬件采用这个完全相同的 `Cache Tag` 结构。
 
 一个更重要的结果是：不能直接使用 Hart-local SDID 作为整个 SoC I/O 请求的全局安全标识。
 
@@ -305,7 +307,7 @@ DMA 等全局事务需要 I/O Domain Classification 和相应的隔离机制。
 
 考虑：
 
-```
+```bash
 T0:
   Domain A
   SDID = 3
@@ -322,11 +324,11 @@ T2:
 
 如果旧的权限缓存仍然保存着 SDID=3 对应的 Domain A 权限，新的 Domain B 可能观察到不属于自己的旧权限状态。
 
-所以，SDID 复用不仅涉及软件数据结构回收，还涉及硬件缓存同步。
+所以，SDID 复用不仅涉及软件数据结构回收，还涉及`硬件缓存同步`。
 
-这也是为什么规范明确规定，修改 MPT 结构或复用 SDID 时，可能需要执行 `MFENCE.PA`。
+这也是为什么规范明确规定，修改 `MPT 结构`或`复用 SDID` 时，可能需要执行 `MFENCE.PA`。
 
-## 4.8 `msdcfg`：为什么还需要另一个 CSR？
+## 4.8 `msdcfg`：为什么还需要另一个 `CSR`？
 
 仅使用 `mmpt` 能够标识当前 Domain 以及它的 MPT。
 
@@ -338,7 +340,7 @@ T2:
 
 因此规范引入：
 
-```
+```bash
 msdcfg CSR = 0x74E
 ```
 
@@ -358,7 +360,7 @@ msdcfg CSR = 0x74E
 
 `mmpt` 主要承载内存保护和本地域标识；`msdcfg` 承载相关可选 Domain 扩展的配置。
 
-如果平台没有实现这些可选扩展，`msdcfg` 可以表现为只读零寄存器。不能仅凭 `msdcfg=0` 就判断 SMMPT 不存在。
+如果平台没有实现这些可选扩展，`msdcfg` 可以表现为`只读零寄存器`。不能仅凭 `msdcfg=0` 就判断 SMMPT 不存在。
 
 ## 4.9 从 C 与汇编角度操作 `mmpt`
 
@@ -389,7 +391,7 @@ static inline uint64_t mmpt_encode(
 }
 ```
 
-这段代码只是编码示例，真实 Firmware 还必须验证根表对齐、MODE 支持、SDIDLEN、地址范围和 Reserved Bits 等条件。
+这段代码只是编码示例，真实 Firmware 还必须验证**根表对齐**、MODE 支持、**SDIDLEN**、**地址范围**和 Reserved Bits 等条件。
 
 接下来使用 CSR 指令：
 
@@ -432,7 +434,7 @@ csrw  0x382, t1
 
 这些指令应当由具备相应权限的 M-mode Firmware 执行。普通 Linux S-mode 不能直接修改它。
 
-C 代码中的 `"memory"` 只形成编译器层面的约束，不代表硬件已经完成 MPT Cache 同步。
+C 代码中的 `"memory"` 只形成编译器层面的约束，**不代表**硬件已经完成 `MPT Cache` 同步。
 
 ### 构造 Domain 配置
 
@@ -462,7 +464,7 @@ OP-TEE:
 
 假设：
 
-```
+```bash
 Current Domain: Linux
 Target Domain : OP-TEE
 Hart          : 0
@@ -517,14 +519,14 @@ void switch_memory_context(
 }
 ```
 
-这个函数只执行 Memory Protection Context 更新，绝对不是一个完整的 Domain Switch。
+这个函数只执行 `Memory Protection Context` 更新，绝对不是一个完整的 Domain Switch。
 
 真实实现还必须考虑：
 
-- GPR、PC 和 Stack Pointer。
+- `GPR`、`PC` 和 `Stack Pointer`。
 - `satp`、`sstatus`、`stvec` 等执行上下文。
-- Interrupt Delegation 与中断资源隔离。
-- PMP/Smepmp 访问权限。
+- `Interrupt Delegation` 与中断资源隔离。
+- `PMP`/`Smepmp` 访问权限。
 - MPT 更新可见性和 SDID 复用。
 - FPU、Vector、Debug 等需要隔离的状态。
 - Context 中敏感信息的保存位置与访问权限。
@@ -535,7 +537,7 @@ void switch_memory_context(
 
 尤其是：
 
-```
+```bash
 新的执行上下文
           +
 新的 MPT Protection Context
@@ -545,7 +547,7 @@ void switch_memory_context(
 安全的 Domain Entry
 ```
 
-如果这三者不一致，即使 `mmpt` 寄存器内容看起来正确，也不能证明 Domain Switching 安全。
+如果这三者不一致，即使 `mmpt` 寄存器内容看起来正确，也不能证明 `Domain Switching` 安全。
 
 ## 4.11 `mmpt` 不代表什么？
 
@@ -567,29 +569,29 @@ void switch_memory_context(
 
 以下 10 题不仅考察定义，还要求能够解释设计取舍和安全后果。
 
-1\. SDID 一致性： 在 16-Hart SoC 中，Hart 0 的 SDID=1 属于 Linux，Hart 1 的 SDID=1 属于 OP-TEE，这种设计是否允许？如果允许，为什么 I/O 事务不能直接使用这个 SDID？
+1. SDID 一致性： 在 16-Hart SoC 中，Hart 0 的 SDID=1 属于 Linux，Hart 1 的 SDID=1 属于 OP-TEE，这种设计是否允许？如果允许，为什么 I/O 事务不能直接使用这个 SDID？
 
-2\. MPT 安全绕过： 如果 Linux 能够修改自己正在使用的 MPT Root，它能否通过修改 MPTE 访问 OP-TEE Private DDR？从 M-mode、PMP、MPT Table Storage 角度设计防护。
+2. MPT 安全绕过： 如果 Linux 能够修改自己正在使用的 MPT Root，它能否通过修改 MPTE 访问 OP-TEE Private DDR？从 M-mode、PMP、MPT Table Storage 角度设计防护。
 
-3\. Domain Switch 设计： Linux → OP-TEE 切换过程中，只更新 `mmpt`、`satp` 然后执行 `mret`，是否足够？列出至少六类必须审查的状态。
+3. Domain Switch 设计： Linux → OP-TEE 切换过程中，只更新 `mmpt`、`satp` 然后执行 `mret`，是否足够？列出至少六类必须审查的状态。
 
-4\. SDID 复用： 一个 Domain 被销毁，SDID=3 随后分配给新 Domain。设计一个安全的回收和复用协议。
+4. SDID 复用： 一个 Domain 被销毁，SDID=3 随后分配给新 Domain。设计一个安全的回收和复用协议。
 
-5\. WARL 行为： 软件写入 MODE=3、SDID=63，但读回值与预期不同。应当如何定位硬件支持能力和 Firmware 配置错误？
+5. WARL 行为： 软件写入 MODE=3、SDID=63，但读回值与预期不同。应当如何定位硬件支持能力和 Firmware 配置错误？
 
-6\. 上下文一致性： 如果先恢复 OP-TEE 的 `satp`，却暂时保留 Linux 的 `mmpt`，是否可能出现安全问题？讨论中断、异常及乱序执行窗口。
+6. 上下文一致性： 如果先恢复 OP-TEE 的 `satp`，却暂时保留 Linux 的 `mmpt`，是否可能出现安全问题？讨论中断、异常及乱序执行窗口。
 
-7\. Smmpt43 与 Sv39： 为什么不能因为两者分别为 43-bit 和 39-bit 就认为系统配置不兼容？从输入地址空间和功能角度解释。
+7. Smmpt43 与 Sv39： 为什么不能因为两者分别为 43-bit 和 39-bit 就认为系统配置不兼容？从输入地址空间和功能角度解释。
 
-8\. MPRV： M-mode Firmware 设置 `mstatus.MPRV=1`，并使数据访问有效特权为 S-mode，这时访问是否应经过 MPT？说明判断依据。
+8. MPRV： M-mode Firmware 设置 `mstatus.MPRV=1`，并使数据访问有效特权为 S-mode，这时访问是否应经过 MPT？说明判断依据。
 
-9\. Bare 模式： 如果一个 Domain 使用 `MODE=Bare`，是否还能对它宣称具备与其他 S-mode Domain 的强隔离？需要审查哪些补充保护机制？
+9. Bare 模式： 如果一个 Domain 使用 `MODE=Bare`，是否还能对它宣称具备与其他 S-mode Domain 的强隔离？需要审查哪些补充保护机制？
 
-10\. 架构设计： 将 `mmpt` 扩展为同时存储所有 Domain 的完整访问权限是否更简单？为什么当前设计选择 CSR + Memory-resident MPT 的组合？
+10. 架构设计： 将 `mmpt` 扩展为同时存储所有 Domain 的完整访问权限是否更简单？为什么当前设计选择 CSR + Memory-resident MPT 的组合？
 
 本章掌握标准： 不依赖规范，能够独立解释 `mmpt` 的完整位域、其与 `satp` 的边界，以及 M-mode 如何选择一个可信 Supervisor Domain 内存保护上下文。
 
-# Chapter 05 — MPT 数据结构与多级 Memory Protection Table
+# Chapter 05 — MPT 数据结构与`多级 Memory Protection Table`
 
 核心主题：一个物理地址如何找到属于自己的 X/W/R 权限？
 
@@ -607,7 +609,7 @@ Chapter 04 解决了一个问题：
 
 本章结束后，应该能够：
 
-1. 理解 MPT Radix Tree 的整体组织。
+1. 理解 MPT `Radix Tree` 的整体组织。
 2. 正确区分 Non-leaf MPTE 与 Leaf MPTE。
 3. 掌握 Smmpt43 地址拆分与三级查表。
 4. 准确理解 16 个 XWR Permission Tuple。
@@ -622,7 +624,7 @@ Chapter 04 解决了一个问题：
 
 PMP 的基本设计是：
 
-```
+```bash
 pmpcfg[]
 pmpaddr[]
      |
