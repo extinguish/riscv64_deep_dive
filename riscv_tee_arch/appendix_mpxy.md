@@ -23,12 +23,6 @@ MPXY（Message Proxy Extension）是 RISC-V SBI 定义的通用消息代理接�
 
 SBI MPXY 已纳入 SBI 3.0 规范，扩展 ID 为 `0x4D505859`。它与 RPMI 的对接方式也已有标准定义。
 
-[image](https://www.google.com/s2/favicons?domain=https://docs.riscv.org\&sz=32)
-
-docs.riscv.org+1
-
-
-
 下面先把这套架构建立起来，再进入真正的源码实现。
 
 # Part I — WHY：为什么 RISC-V 需要 MPXY？
@@ -42,14 +36,14 @@ docs.riscv.org+1
 - 16 个 Application Harts，分别支持 M/S/U-mode。
 - OpenSBI 运行在 Application Harts 的 M-mode。
 - Linux 或 UEFI 运行在 S-mode。
-- 系统中还有一个独立的 Platform Management Controller。
-- Controller 负责电源域、时钟、部分复位以及平台管理服务。
+- 系统中还有一个独立的 `Platform Management Controller`。
+- `Controller` 负责电源域、时钟、部分复位以及平台管理服务。
 
 Linux 现在希望关闭某个设备的电源域。
 
 从业务角度看，操作很简单：
 
-```
+```bash
 power_domain_off(DEVICE_POWER_DOMAIN);
 ```
 
@@ -71,7 +65,7 @@ Linux 应该如何与运行在另一个物理处理器上的管理固件通信�
 
 典型调用链：
 
-```
+```bash
 Linux Power Driver
     |
     v
@@ -90,13 +84,13 @@ Platform Management Firmware
 Power Management Service
 ```
 
-这是一种成熟且常见的设计，Arm SCMI 也可以采用 Mailbox 作为底层传输。
+这是一种成熟且常见的设计，`Arm SCMI` 也可以采用 Mailbox 作为底层传输。
 
 但在某些 RISC-V SoC 中，它可能引入几个问题：
 
 问题一：跨越了固件管理的资源边界。
 
-如果 Mailbox 硬件和管理固件已经由 M-mode OpenSBI 控制，那么允许 S-mode Linux 同时直接访问这些资源，就需要额外考虑权限划分、资源所有权以及并发访问。
+如果 `Mailbox` 硬件和管理固件已经由 M-mode OpenSBI 控制，那么允许 S-mode Linux 同时直接访问这些资源，就需要额外考虑权限划分、资源所有权以及并发访问。
 
 问题二：OS 需要理解特定的硬件传输实现。
 
@@ -108,11 +102,11 @@ Power Management Service
 
 需要强调，直接 Mailbox 并不是不安全或不合理的方案。对于明确分配给 S-mode、权限设计完善的通信资源，它仍然是非常好的选择。
 
-#### 方案 B：为每种业务增加专用 SBI Extension
+#### 方案 B：为每种业务增加专用 `SBI Extension`
 
 例如：
 
-```
+```bash
 Linux
    |
    +--> SBI HSM    --> Hart Management
@@ -128,7 +122,7 @@ Linux
 
 但是，假设远端管理固件提供几十个不同的 RPMI 服务。
 
-如果每增加一个 RPMI Service，都要定义新的 SBI FID 或 Vendor Extension，那么可能产生：
+如果每增加一个 `RPMI Service`，都要定义新的 `SBI FID` 或 `Vendor Extension`，那么可能产生：
 
 - SBI 接口数量持续膨胀。
 - 不同厂商定义大量相似的私有接口。
@@ -141,7 +135,7 @@ Linux
 
 例如，厂商可能定义：
 
-```
+```cpp
 vendor_sbi_mailbox_send(service_id, buffer, size);
 ```
 
@@ -162,7 +156,7 @@ Linux 通过 `ecall` 进入 OpenSBI，再由厂商代码把消息发给管理核
 - 错误处理机制。
 - 服务发现机制。
 
-因此，即便底层都在使用 RPMI，Linux 或 UEFI 仍然可能需要不同的代理驱动。
+因此，即便底层都在使用 `RPMI`，Linux 或 UEFI 仍然可能需要不同的代理驱动。
 
 ## 2. MPXY 要解决的核心问题
 
@@ -177,9 +171,9 @@ MPXY 的设计目标可以总结为四个方面。
 
 这里有一个非常重要的设计思想：
 
-MPXY 标准化的是消息代理接口，而不是全部底层消息协议。
+`MPXY` 标准化的是消息代理接口，而不是全部底层消息协议。
 
-因此，Linux 不需要知道 RPMI 到底经过哪一个物理 Mailbox，但 Linux 的 RPMI 客户端仍然必须知道 RPMI Service ID、请求数据格式及响应格式。
+因此，Linux 不需要知道 `RPMI` 到底经过哪一个物理 Mailbox，但 Linux 的 RPMI 客户端仍然必须知道 `RPMI Service ID`、请求数据格式及响应格式。
 
 这正是 MPXY 与普通 SBI HSM、SRST 等语义型扩展的本质区别。
 
@@ -191,22 +185,22 @@ MPXY 标准化的是消息代理接口，而不是全部底层消息协议。
 
 从分层架构来看，MPXY 可以划分为四层：
 
-```
+```bash
 +------------------------------------------+
 | Application / Firmware Service           |
-| Linux Driver / UEFI Driver / OP-TEE Core  |
+| Linux Driver / UEFI Driver / OP-TEE Core |
 +------------------------------------------+
 | Protocol Client                          |
-| RPMI Clock / Power / MM / TEE             |
+| RPMI Clock / Power / MM / TEE            |
 +------------------------------------------+
-| SBI MPXY                                  |
+| SBI MPXY                                 |
 | Channel / Attribute / Message / Shmem    |
 +------------------------------------------+
-| OpenSBI MPXY Framework                    |
+| OpenSBI MPXY Framework                   |
 | Channel Registry / Access Control        |
 | Protocol Driver / Transport Adapter      |
 +------------------------------------------+
-| Physical Transport                        |
+| Physical Transport                       |
 | Mailbox / Shared Memory / Local Dispatch |
 +------------------------------------------+
 | Remote Service Implementation            |
@@ -231,7 +225,7 @@ MPXY 只负责其中一个抽象层，不直接规定 Clock Controller 应当如
 
 一个 MPXY Channel 包含以下关键元素：
 
-```
+```bash
 MPXY Channel
     |
     +-- channel_id       : uint32_t
@@ -257,7 +251,7 @@ MPXY Channel
 
 以 RPMI 为例：
 
-| Channel ID（示例） | Protocol ID | RPMI Service Group |
+| Channel ID（示例） | `Protocol ID` | RPMI Service Group |
 | -------------- | ----------- | ------------------ |
 | 0x10           | RPMI = 0    | CLOCK              |
 | 0x11           | RPMI = 0    | DEVICE_POWER       |
@@ -266,11 +260,11 @@ MPXY Channel
 
 这里的 Channel ID 只是举例，并不是规范指定的固定编号。
 
-注意：一个 RPMI MPXY Channel 对应一个 RPMI Service Group，而不是对应一个 Service ID。
+注意：一个 RPMI MPXY Channel 对应一个 `RPMI Service Group`，而不是对应一个 Service ID。
 
 例如 CLOCK Channel 内部可以有多个服务：
 
-```
+```bash
 Channel ID = 0x10
     |
     +-- Protocol = RPMI
@@ -286,12 +280,6 @@ Channel ID = 0x10
 `message_id` 在这里就是该 Service Group 内的 `SERVICE_ID`。
 
 这是 RPMI 与 MPXY 集成规范明确要求的映射规则。
-
-[image](https://www.google.com/s2/favicons?domain=https://docs.riscv.org\&sz=32)
-
-docs.riscv.org
-
-
 
 ### 4.2 Channel 是硬件 Channel 吗？
 
@@ -313,15 +301,15 @@ MPXY Power Channel -------+-- OpenSBI --> RPMI Mailbox
 MPXY MM Channel ----------+
 ```
 
-具体映射取决于底层 RPMI Transport 实现及资源分配。
+具体映射取决于底层 `RPMI Transport` 实现及资源分配。
 
-一个物理 Mailbox 通道可以在满足协议和并发要求的前提下被复用；不同的 MPXY Channel 也可以绑定不同的物理通道或软件服务端。
+一个物理 Mailbox 通道可以在满足协议和并发要求的前提下被复用；不同的 `MPXY Channel` 也可以绑定不同的物理通道或软件服务端。
 
 ### 4.3 Channel 的访问权限
 
 在更复杂的安全系统中，可能同时存在：
 
-```
+```bash
 Domain A: Linux / REE
 Domain B: OP-TEE / TEE
 Domain C: Management Firmware
@@ -331,7 +319,7 @@ Domain C: Management Firmware
 
 例如：
 
-```
+```bash
 Linux Domain
     CLOCK
     DEVICE_POWER
@@ -345,12 +333,6 @@ OP-TEE Domain
 这里的可见性由 SBI 实现根据平台安全策略决定。
 
 当前 OpenSBI 源码中的 `struct sbi_mpxy_channel` 包含 `owner_domain` 字段，并在查找 Channel 时结合当前 Domain 进行检查。因此 Channel 的访问控制不只是一个抽象建议，而是已体现在 OpenSBI 的实现中。
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub
-
-
 
 ## 5. MPXY 的八个 SBI Function
 
@@ -369,17 +351,11 @@ MPXY 在 SBI 3.0 中定义了以下 Function：
 
 这些函数统一使用：
 
-```
+```cpp
 #define SBI_EXT_MPXY 0x4D505859
 ```
 
-需要注意，FID 5、6 以及相关通知能力是否可用，必须依据 Channel Capability 判断，不能仅因为 MPXY 扩展可用就假设所有通信模式都支持。
-
-[image](https://www.google.com/s2/favicons?domain=https://docs.riscv.org\&sz=32)
-
-docs.riscv.org
-
-
+需要注意，FID 5、6 以及相关通知能力是否可用，必须依据 `Channel Capability` 判断，不能仅因为 MPXY 扩展可用就假设所有通信模式都支持。
 
 ## 6. MPXY Shared Memory：为什么不直接用 SBI 寄存器传参？
 
@@ -387,17 +363,17 @@ docs.riscv.org
 
 例如 SBI HSM：
 
-```
+```cpp
 sbi_hart_start(hartid, start_addr, opaque);
 ```
 
 它的参数数量和数据大小都很有限，使用 `a0~a5` 寄存器就可以完成传递。
 
-但 RPMI 消息通常包含结构化数据，甚至可能包含可变长度的消息 Payload。
+但 `RPMI` 消息通常包含结构化数据，甚至可能包含可变长度的消息 Payload。
 
 假如需要传递：
 
-```
+```cpp
 struct firmware_message {
     uint32_t command;
     uint32_t payload_len;
@@ -413,17 +389,14 @@ struct firmware_message {
 
 ### 6.2 完整的通信过程
 
-S-mode 客户端
-
-M-mode OpenSBI
-
+![](img/mpxy_communication_procedure.png)
 概念时序图。FID 5 的执行期间，OpenSBI 可以通过其他后端处理消息，并在响应完成后返回。
 
 ### 6.3 这是 Per-hart Shared Memory
 
 假设 16 个 hart 同时需要使用 MPXY：
 
-```
+```bash
 Hart 0  --> MPXY Shmem[0]
 Hart 1  --> MPXY Shmem[1]
 Hart 2  --> MPXY Shmem[2]
@@ -444,7 +417,7 @@ Hart 15 --> MPXY Shmem[15]
 
 Per-hart Shared Memory 不代表底层 RPMI Transport 一定能够同时执行 16 个请求。
 
-如果底层只有一个必须串行操作的 Mailbox Queue，OpenSBI Transport Driver 仍然需要同步与仲裁。
+如果底层只有一个必须串行操作的 `Mailbox Queue`，OpenSBI Transport Driver 仍然需要同步与仲裁。
 
 另外，同一 hart 上不同软件层可能先后使用 MPXY，因此规范还定义了 `OVERWRITE_RETURN` 模式，供运行时固件临时替换并恢复原来的 Shared Memory。
 
@@ -470,7 +443,7 @@ Per-hart Shared Memory 不代表底层 RPMI Transport 一定能够同时执行 1
 
 ## 7. Channel Attributes
 
-MPXY 使用 Attribute 来描述 Channel 的能力。
+MPXY 使用 `Attribute` 来描述 Channel 的能力。
 
 重点属性包括：
 
@@ -485,13 +458,13 @@ MPXY 使用 Attribute 来描述 Channel 的能力。
 | `0x80000000` | RPMI Service Group ID      | 确认具体 RPMI 服务组 |
 | `0x80000001` | RPMI Service Group Version | 服务组版本         |
 
-后面两个属于 RPMI Protocol-specific Attributes。
+后面两个属于 `RPMI Protocol-specific` Attributes。
 
-它们之所以从 `0x80000000` 开始，是因为 MPXY 将 Attribute ID 的最高位用于区分标准属性和协议专有属性。
+它们之所以从 `0x80000000` 开始，是因为 MPXY 将 Attribute ID 的最高位用于区分`标准属性`和`协议专有属性`。
 
 因此，完整的发现过程是：
 
-```
+```bash
 Discover Channel
        |
        v
@@ -511,13 +484,7 @@ Read RPMI SERVICEGROUP_ID
 
 这是一种通用的、可扩展的服务发现设计。
 
-需要注意：Channel ID 的初始发现还依赖 Device Tree、ACPI 等标准硬件描述机制，MPXY 本身并未定义新的硬件发现协议。 `GET_CHANNEL_IDS` 用于在 SBI 已暴露的 Channel 集合中枚举具体 ID。
-
-[image](https://www.google.com/s2/favicons?domain=https://docs.riscv.org\&sz=32)
-
-docs.riscv.org+1
-
-
+需要注意：Channel ID 的初始发现还依赖 `Device Tree`、`ACPI` 等标准硬件描述机制，MPXY 本身并未定义新的硬件发现协议。 `GET_CHANNEL_IDS` 用于在 SBI 已暴露的 Channel 集合中枚举具体 ID。
 
 # Part III — HOW：MPXY 如何用于真实业务？
 
@@ -525,17 +492,17 @@ docs.riscv.org+1
 
 1. Linux → OpenSBI → RPMI Clock / Power Management。
 2. UEFI → SBI MPXY → RPMI Management Mode → Standalone MM。
-3. Linux → OpenSBI → OP-TEE Secure Domain。
+3. Linux → OpenSBI → `OP-TEE Secure Domain`。
 
-其中前两类可以直接基于现有标准和已实现的 OpenSBI 代码分析。第三类则涉及 2026 年仍在演进的 RISC-V TEE 通信框架。
+其中前两类可以直接基于现有标准和已实现的 OpenSBI 代码分析。第三类则涉及 2026 年仍在演进的 `RISC-V TEE 通信框架`。
 
-## 8. 场景一：Linux 调用 RPMI Clock Service
+## 8. 场景一：Linux 调用 `RPMI Clock Service`
 
 ### 8.1 完整调用链
 
 假设 Linux 需要读取时钟频率：
 
-```
+```bash
 Linux Clock Framework
        |
        v
