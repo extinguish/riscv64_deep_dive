@@ -96,7 +96,7 @@ Boot Architecture · Chain of Trust · Memory Ownership · MPT Initialization ·
 
 假设启动顺序错误：
 
-```
+```bash
 BootROM
    |
    v

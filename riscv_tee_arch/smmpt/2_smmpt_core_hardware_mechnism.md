@@ -10,17 +10,13 @@ PART II · Chapter 04–06 · 核心硬件机制
 
 通过这个案例，逐步弄清楚硬件究竟是如何识别 Domain、找到权限表、执行权限检查，以及产生异常的。
 
-## 阅读前需要明确的规范边界
+## 规范基线与源码版本
 
-本文以 RISC-V 官方公开的 [Supervisor Domains Access Protection 规范仓库](https://github.com/riscv/riscv-smmtt?utm_source=chatgpt.com) 当前 `main` 分支为主要技术依据，重点对应 `Smsd` 和 `Smmpt` 相关章节。
+本篇沿用 Chapter 01–03 的 **SDAP Frozen 快照 `v0.9-bd7d394`（2026-12-11）**。代码中的能力探测、CSR 字段、MPTE 格式和 trap 现象按此基线说明。 [Frozen 文档](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/index.html) · [固定规范提交](https://github.com/riscv/riscv-smmtt/commit/bd7d394)
 
-截至 2026 年 11 月，Supervisor Domains 规范仍在推进标准审查。规范的最新公开讨论也涉及 I/O MPT 和安全属性方面的进一步设计，因此下面会严格区分三类内容：
+三章共用一套样例。Linux 的 MPT 根表在 `0x80010000`，OP-TEE 的在 `0x80020000`，均位于 Part I 的 RDSM 私有区域。访问沿用一个合成的 VA `0x40003128`，目标是 OP-TEE 私有区的 SPA `0xC0023128`。固件示例使用 RV64，MPT 采用 Smmpt43。 [Part I 内存布局](1_basic_arch_and_design.md)
 
-- 规范定义： CSR 位域、MPTE 编码、地址拆分、权限查找算法等。
-- 实现推导： 依据规范构造的数据结构、Firmware C 代码和汇编示例。
-- 平台相关： RDSM 集成、实际硬件流水线、缓存实现、仿真及 SoC 集成。
-
-尤其需要注意：本教程的 C 和汇编示例主要是用于解释规范的参考代码，不应直接视为 OpenSBI 或 OP-TEE 上游已经合入的实现。
+开源代码阅读包含 OpenSBI 和 OP-TEE 的现有启动、CSR 与异常路径，以及 OpenSBI Smsd RFC v7、QEMU Smsd 实验 v9 的建表、模拟器查表和测试。两组补丁对应的基线可能有版本差异，使用时同时记录固件、QEMU 和规范版本。文中的 `lab_*` 函数和 C 模型可以按文末步骤独立构建。 [OpenSBI Smsd RFC v7](https://lore-kernel.gnuweeb.org/opensbi/20261102043400.287938-3-rahul.pathak%40oss.qualcomm.com/T/) · [QEMU Smsd v9](https://lore-kernel.gnuweeb.org/qemu-devel/c8c30db95743518056af570e386d92f644b2f050.1797007500.git.zhiwei_liu%40linux.alibaba.com/T/)
 
 # Chapter 04 — `mmpt` CSR 与 Supervisor Domain 上下文
 
@@ -56,7 +52,7 @@ PART II · Chapter 04–06 · 核心硬件机制
      Linux DDR               Secure DDR
 ```
 
-假设 Linux 和 OP-TEE 都处于 S-mode。
+假设 Linux 和 OP-TEE 轮流在 Hart 0 上以 S-mode 运行。
 
 这意味着，单纯依靠 RISC-V 的 Privilege Mode，硬件无法将它们区分为不同的安全等级。
 
@@ -77,10 +73,10 @@ Linux Virtual Address
 Linux Page Table
         |
         v
-0x90000000  <- Secure DDR Physical Address
+0xC0023000  <- OP-TEE 私有数据页
 ```
 
-如果系统仅依赖 Linux 自己控制的 Page Table，那么 Linux 完全可能将某个 Secure DDR 的物理地址映射到自己的虚拟地址空间。
+Linux 可以在自己控制的页表中填入指向 Secure DDR 的 PTE。这只完成了翻译配置，硬件还要检查得到的 SPA 是否获准访问。
 
 即使这种映射最终会被 PMP 拒绝，问题仍然存在：
 
@@ -107,13 +103,13 @@ SMMPT 的答案是：
           |              |              |
      MPT 地址模式    当前本地域标识    Root MPT 地址
           |              |              |
-          +--------------+--------------+
-                         |
-                         v
-                MPT Permission Lookup
-                         |
-                         v
-                   Allow / Deny
+          |         缓存、fence         |
+          |                             |
+          +-------------+---------------+
+                        v
+              按 SPA 查询 MPT 权限
+                        v
+                  MPT 检查结果
 ```
 
 其中：
@@ -132,16 +128,14 @@ SMMPT 的答案是：
 | ------- | ------------ | ------------ |
 | `MODE`  | `Smmpt43`    | `Smmpt43`    |
 | `SDID`  | `1`          | `2`          |
-| `PPN`   | `0x81000`    | `0x82000`    |
-| Root PA | `0x81000000` | `0x82000000` |
+| `PPN`   | `0x80010`    | `0x80020`    |
+| Root PA | `0x80010000` | `0x80020000` |
 
 > 假设两个 MPT Root 均位于可信 M-mode Firmware 管理的内存中。数字用于后文教学计算。
 
 当 Hart 从 Linux 切换到 OP-TEE 时，`RDSM` 需要将当前硬件保护上下文切换为 `OP-TEE` 的配置。
 
-但必须强调：
-
-`SDID` 本身不是一个完整的内存权限数据库。真正的物理内存访问权限保存在 MPT 中，并由 `PPN` 指向。
+一次 MPT 查表从 `MODE` 与 `PPN` 选出的表开始，按 SPA 索引取权限。表和叶项里无需记录 SDID。即使硬件只实现标签 0，固件也能切换两张根表，只是要处理标签复用时的缓存同步。 [Smsd 的 mmpt 定义](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html) · [MPT 查询规则](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smmpt.html)
 
 ## 4.4 RV64 `mmpt` CSR 的完整位域
 
@@ -150,7 +144,7 @@ SMMPT 的答案是：
 - CSR 名称：`mmpt`
 - CSR 编号：`0x382`
 - 特权等级：M-mode
-- 宽度：`MXLEN`
+- 宽度：`MXLEN`，即 M-mode 的 XLEN。RV64 布局按 `MXLEN=64` 选择。
 
 对于 RV64：
 RV64 `mmpt` 位域布局
@@ -168,7 +162,7 @@ RV64 `mmpt` 位域布局
 
 规范将实际实现位数称为 `SDIDLEN`，最大为 6，最小甚至可以是 0。
 
-这属于 `WARL`（Write Any Values, Reads Legal Values）寄存器行为：软件写入的值不一定原样保存，必须根据实际读回值判断硬件支持情况。
+按位域分别判断写入结果。`MODE` 和 `PPN` 按规范标出的 WARL（Write Any Values, Reads Legal Values）规则读回。`SDID` 实现低位优先，未实现的高位读零。图中的保留位属于 NZR，固件应写零。调试时分开比较各字段，避免把 SDID 高位被裁掉误判为 `MODE` 不可用。 [Smsd 的寄存器位域和 SDIDLEN](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html)
 
 RV32 布局也需要掌握：
 
@@ -180,6 +174,8 @@ RV32 布局也需要掌握：
 | 21:0  | PPN      |
 
 可以看到，RV32 和 RV64 的字段位置不同，因此 Firmware 不能使用同一组位移常量直接处理所有架构。
+
+例如在实现至少 1 位 SDID 的 RV32 Hart 上，将 `Smmpt34`、SDID 1、根表 PA `0x80010000` 编码为 `(1u << 30) | (1u << 22) | 0x80010u = 0x40480010`。根页号仍以 4 KiB 为单位，只是 RV32 将它放在低 22 位。 [Smsd 的 RV32 位域](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html)
 
 ## 4.5 `MODE`：选择不同的内存保护模式
 
@@ -193,6 +189,8 @@ RV64 下的 `MODE` 编码：
 | 3    | Smmpt64 | 64 bit       | 5      |
 
 对于 RV32，`MODE=1` 对应 `Smmpt34`，使用两级保护表。
+
+这个表列出规范定义的 MPT 模式。RV64 的 `4–13` 保留，`14–15` 用于自定义模式。RV32 的 `2` 保留，`3` 用于自定义模式。具体实现可以只支持部分模式，写入不支持的模式时应以 WARL 读回为准。 [Smsd 的 MODE 编码](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html)
 
 这里最容易犯的错误，就是把 `Smmpt43` 误认为 `Sv39` 的另一种名称。
 
@@ -216,7 +214,9 @@ mmpt.MODE = Smmpt43
 
 两个模式不需要名称或地址位数一致，但必须满足平台实际地址能力和资源访问需求。
 
-另外，`Bare` 的含义不是关闭全部内存安全保护，而是当前不使用基于 `MPT` 的分页保护；`PMP/Smepmp` 仍有其独立作用。
+`mmpt.MODE=Bare` 时软件必须写 `PPN=0`，此时跳过 MPT 页级检查，适用的 PMP/Smepmp 仍然生效。
+
+进入 Bare 时仍可保留已实现的 SDID。若同一 SDID 的 `MODE` 改变，例如从 Smmpt43 临时切进 Bare 再恢复，两次变化都需要覆盖该 SDID 全部地址的 `MFENCE.PA`。 [Smsd 的 Bare 与 MODE 变更规则](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html)
 
 在启用 `Smsd` 的架构中，MPT 和 e(PMP) 共同构成内存访问保护机制。
 
@@ -225,24 +225,24 @@ mmpt.MODE = Smmpt43
 假设 MPT Root 的物理地址为：
 
 ```
-Root MPT PA = 0x81000000
+Root MPT PA = 0x80010000
 ```
 
 假设使用 4 KiB Page Size，那么：
 ```bash
-PPN = 0x81000000 / 0x1000 = 0x81000
+PPN = 0x80010000 / 0x1000 = 0x80010
 ```
 
 因此写入 `mmpt.PPN` 的是：
 
 ```
-0x81000
+0x80010
 ```
 
 而不是：
 
 ```
-0x81000000
+0x80010000
 ```
 
 硬件读取 Root MPT 时，重新计算：
@@ -253,9 +253,14 @@ RootPA = mmpt.PPN << 12
 
 这与 `satp.PPN` 的基本寻址思想相似，但指向的是不同的数据结构。
 
-需要特别注意 `Smmpt64`：它的根表是 32 KiB，必须按 32 KiB 对齐，而其他 RV64 Smmpt 模式的根表是 4 KiB。相应地，Smmpt64 下 `mmpt.PPN[2:0]` 为零。
+| RV64 模式 | 根表条目 | 根表尺寸与对齐 | PPN 如何换算 |
+| --- | --- | --- | --- |
+| Smmpt43 / Smmpt52 | 512 × 8 B | 4 KiB | `root_pa >> 12` |
+| Smmpt64 | 4096 × 8 B | 32 KiB | 仍是 `root_pa >> 12`，`mmpt.PPN[2:0]` 读零 |
 
-> scguo: 这里说的"其他RV64 Smmpt模式"指的就是smmpt52和smmpt43, 和 MMU当中的Sv39/Sv48这些有明显的差异
+Smmpt64 的顶层 SPA 索引宽 12 位，下级表仍是 512 项。比较时把它和 Sv39/Sv48 的虚拟页表分开计算。两种表都可能碰到 4 KiB 页，但 `mmpt` 选择的是物理权限表，`satp` 选择的是 VA 翻译表。 [Smsd 和 MPT 规范](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html)
+
+Smmpt34 的根表有 `512 × 4 B = 2 KiB` 的有效表项，规范仍要求把根表放在 4 KiB 边界。Smmpt64 则保留 4 KiB 的 PPN 单位，并通过低三位读零体现 32 KiB 对齐。例如将 `0x80011000` 当作 Smmpt64 根表得到 `PPN=0x80011`，硬件读回的根地址可能变为 `0x80010000`。固件应在分配和编码时检查对齐，避免查到另一张表。 [MPT 表尺寸](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smmpt.html) · [Smsd 根表对齐规则](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html)
 
 ## 4.7 `SDID`：为什么它不是全局 Domain ID？
 
@@ -303,6 +308,8 @@ DMA 等全局事务需要 I/O Domain Classification 和相应的隔离机制。
 
 规范还明确提出，SDID 与 ASID/VMID 一起影响相关内存管理 Fence 指令的有效作用域。
 
+例如两个域都用 ASID 7，分别装入 SDID 1 和 2 时，规范把有效标识视为 `(1, 7)` 和 `(2, 7)`。要在 SDID 2 下按 ASID 同步翻译，先装入目标 SDID，再用寄存器提供 ASID 7。若另一个 Hart 也缓存过该域的状态，它需要按自己的本地 SDID 处理同步。 [Smsd 对翻译 fence 的扩展](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html)
+
 ### SDID 复用为什么危险？
 
 考虑：
@@ -328,6 +335,8 @@ T2:
 
 这也是为什么规范明确规定，修改 `MPT 结构`或`复用 SDID` 时，可能需要执行 `MFENCE.PA`。
 
+对本例可用 `MFENCE.PA x0, t0` 清理本 Hart 上标签 3 的全部 MPT 地址，其中 `t0=3`。若 `t0` 保存 0，则表示标签 0。把指令操作数改成 `x0` 才表示所有 SDID。复用还涉及旧的地址翻译，需另行覆盖目标上下文的 `SFENCE.VMA`，有 H 扩展时再审查 VS/G-stage。 [Smsd fence 操作数](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html)
+
 ## 4.8 `msdcfg`：为什么还需要另一个 `CSR`？
 
 仅使用 `mmpt` 能够标识当前 Domain 以及它的 MPT。
@@ -348,11 +357,11 @@ msdcfg CSR = 0x74E
 
 | 字段   | 作用                                 |
 | ---- | ---------------------------------- |
-| SIDN | Supervisor Interrupt Domain Number |
-| SRL  | QoS 相关配置                           |
-| SML  | QoS 相关配置                           |
-| SSRM | QoS 资源监控配置                         |
-| SSMM | QoS 资源监控配置                         |
+| SIDN | 选择当前 Hart 的 Supervisor Interrupt Domain |
+| SRL  | 与 `SSRM` 一起限制 `srmcfg.RCID` 的取值 |
+| SML  | 与 `SSMM` 一起限制 `srmcfg.MCID` 的取值 |
+| SSRM | RCID 模式，影响允许的 ID 范围及请求携带的有效 RCID |
+| SSMM | MCID 模式，影响允许的 ID 范围及请求携带的有效 MCID |
 
 这些字段分别由 `Smsdia`、`Smsdqosid` 等扩展定义。
 
@@ -360,194 +369,298 @@ msdcfg CSR = 0x74E
 
 `mmpt` 主要承载内存保护和本地域标识；`msdcfg` 承载相关可选 Domain 扩展的配置。
 
-如果平台没有实现这些可选扩展，`msdcfg` 可以表现为`只读零寄存器`。不能仅凭 `msdcfg=0` 就判断 SMMPT 不存在。
+实现 Smsd 时必须提供两个 CSR。没有实现可选域扩展的 Hart 将 `msdcfg` 实现为只读零。即使实现了 Smsdia，单中断域上的 `SIDN` 也可能只读为 0。因此能力探测要分别记录扩展声明、CSR 是否可读及各字段能力。 [Smsd 的 msdcfg 定义](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html) · [Smsdia 的 SIDN](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsdia.html) · [Smsdqosid 的 ID 配置](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsdqos.html)
 
-## 4.9 从 C 与汇编角度操作 `mmpt`
+## 4.9 C 和汇编实战：编码、读回、探测
 
-下面设计一个简化的 M-mode Firmware 接口。
+本篇整套代码以 RV64 为例。先用可在宿主机测试的 C 编码器构造 CSR 值，再用 M-mode 汇编写入并核对读回。Linux 和 OP-TEE 的根表都来自 Chapter 01 的 RDSM 私有区。两个 Hart-local SDID 是示例分配，硬件要至少实现 2 位才能同时用 1 和 2。
 
-先定义 RV64 编码：
+### 4.9.1 C 编码器先检查参数，再拼位域
 
-```cpp
+```c
+/* file: mmpt_format.h */
+#ifndef MMPT_FORMAT_H
+#define MMPT_FORMAT_H
+
+#include <stdbool.h>
 #include <stdint.h>
 
-#define CSR_MMPT       0x382
+enum mmpt_mode {
+    MMPT_BARE = 0,
+    MMPT_SMMPT43 = 1,
+    MMPT_SMMPT52 = 2,
+    MMPT_SMMPT64 = 3,
+};
 
-#define MMPT_MODE_SHIFT 60
-#define MMPT_SDID_SHIFT 52
+#define MMPT_SDID_SHIFT 52u
+#define MMPT_SDID_FIELD (UINT64_C(0x3f) << MMPT_SDID_SHIFT)
+#define MMPT_PPN_MASK   ((UINT64_C(1) << 44) - 1)
 
-#define MMPT_MODE_SMMPT43 1UL
-
-#define MMPT_PPN_MASK ((1ULL << 44) - 1)
-
-static inline uint64_t mmpt_encode(
-    uint64_t mode,
-    uint64_t sdid,
-    uint64_t root_pa)
+static inline bool mmpt_pack(unsigned mode, unsigned sdid, unsigned sdidlen,
+                             uint64_t root_pa, uint64_t *value)
 {
-    return (mode << MMPT_MODE_SHIFT) |
-           ((sdid & 0x3f) << MMPT_SDID_SHIFT) |
-           ((root_pa >> 12) & MMPT_PPN_MASK);
+    if (!value || mode > MMPT_SMMPT64 || sdidlen > 6 ||
+        sdid >= (1u << sdidlen))
+        return false;
+
+    uint64_t align = mode == MMPT_SMMPT64 ? 32768 : 4096;
+    uint64_t ppn = root_pa >> 12;
+
+    if ((root_pa & (align - 1)) || ppn > MMPT_PPN_MASK)
+        return false;
+    if (mode == MMPT_BARE && ppn != 0)
+        return false;
+
+    *value = ((uint64_t)mode << 60) |
+             ((uint64_t)sdid << MMPT_SDID_SHIFT) | ppn;
+    return true;
+}
+
+#endif
+```
+
+`sdidlen=0` 时条件变成 `sdid < 1`，因此允许使用标签 0。`root_pa >> 12` 后仍检查 44 位 PPN 的容量，避免掩码静默截断导致固件选择另一张表。PPN 的编码上限和 Smmpt43 查询所接受的 SPA 位数是两项独立检查。平台分配器还要确认这些物理地址确实可用。换成 RV32 时应重新定义其位域与模式表。
+
+| 域 | 根表 PA | PPN | SDID | 传给 `csrw` 的数值 |
+| --- | --- | --- | --- | --- |
+| Linux | `0x80010000` | `0x80010` | 1 | `0x1010000000080010` |
+| OP-TEE | `0x80020000` | `0x80020` | 2 | `0x1020000000080020` |
+
+以上是格式正确的期望值。实现可能不支持该模式、全部 SDID 位宽或期望的 PPN。对于不支持的 `MODE`，`mmpt` 按 WARL 规则产生合法的读回值，所以软件必须检查读回。 [Smsd 的 mmpt 定义](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html)
+
+### 4.9.2 M-mode 汇编和 C 探测
+
+下面使用 RV64 ABI。参数经 `a0` 传入，`csrr` 把 WARL 读回值放进 `a0` 返回。数值 `0x382` 可由普通 CSR 汇编器接受，因此便于先编译和反汇编。执行之前必须通过可信平台能力描述或有 trap 保护的探测确认 Smsd 可用。
+
+```asm
+# file: mmpt_rv64.S
+    .text
+    .balign 4
+    .globl lab_mmpt_read
+    .type lab_mmpt_read, @function
+lab_mmpt_read:
+    csrr a0, 0x382
+    ret
+    .size lab_mmpt_read, . - lab_mmpt_read
+
+    .globl lab_mmpt_write_sync
+    .type lab_mmpt_write_sync, @function
+lab_mmpt_write_sync:
+    # MFENCE.PA x0, x0: order and invalidate the local MPT cache.
+    .insn r 0x73, 0, 0x19, x0, x0, x0
+    csrw 0x382, a0
+    csrr a0, 0x382
+    .insn r 0x73, 0, 0x19, x0, x0, x0
+    ret
+    .size lab_mmpt_write_sync, . - lab_mmpt_write_sync
+```
+
+两个全范围 MPT fence 是单 Hart 教学探测采用的保守做法，覆盖同一标签下临时改变 MODE 或根表的前后边界。`x0,x0` 的全部范围仍限于执行指令的 Hart。该序列还需要独立的翻译缓存管理，且跨 Hart 发布表页需先保证写入可见性。指令编码与参数以目标版本为准。 [Smsd 的 fence 语义](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html) · [RISC-V Opcodes 编码讨论](https://github.com/riscv/riscv-opcodes/pull/389)
+
+```c
+/* file: mmpt_probe.c */
+#include "mmpt_format.h"
+
+extern uint64_t lab_mmpt_read(void);
+extern uint64_t lab_mmpt_write_sync(uint64_t value);
+
+enum probe_result {
+    PROBE_OK, PROBE_BAD_INPUT, PROBE_UNSUPPORTED, PROBE_RESTORE_FAILED,
+};
+
+/*
+ * Run on one confirmed Smsd hart in an isolated M-mode setup.
+ * root_pa names a correctly sized, aligned and initialized scratch root.
+ * Keep this hart at effective M privilege throughout the probe.
+ */
+enum probe_result lab_probe_mmpt(unsigned mode, uint64_t root_pa,
+                                 unsigned *sdidlen)
+{
+    uint64_t trial;
+
+    if (!sdidlen || mode == MMPT_BARE ||
+        !mmpt_pack(mode, 0, 0, root_pa, &trial))
+        return PROBE_BAD_INPUT;
+
+    uint64_t initial = lab_mmpt_read();
+    uint64_t readback = lab_mmpt_write_sync(trial);
+    unsigned mask = 0;
+    bool accepted = readback == trial;
+
+    if (accepted) {
+        readback = lab_mmpt_write_sync(trial | MMPT_SDID_FIELD);
+        accepted = (readback & ~MMPT_SDID_FIELD) == trial;
+        mask = (readback & MMPT_SDID_FIELD) >> MMPT_SDID_SHIFT;
+        /* An implemented SDID mask is contiguous from bit 0. */
+        accepted = accepted && (mask & (mask + 1u)) == 0;
+    }
+
+    if (lab_mmpt_write_sync(initial) != initial)
+        return PROBE_RESTORE_FAILED;
+    if (!accepted)
+        return PROBE_UNSUPPORTED;
+
+    *sdidlen = 0;
+    while (mask != 0) {
+        ++*sdidlen;
+        mask >>= 1;
+    }
+    return PROBE_OK;
 }
 ```
 
-这段代码只是编码示例，真实 Firmware 还必须验证**根表对齐**、MODE 支持、**SDIDLEN**、**地址范围**和 Reserved Bits 等条件。
+1. 先写入指定模式、真实对齐根表和标签 0。完整匹配后，才用相同的模式与根表探测 SDID。
+2. 读回 SDID 字段的低位连续掩码。例如 `0b000111` 表示 3 位，全零表示 0 位。
+3. 结束时恢复原配置。返回 `PROBE_RESTORE_FAILED` 时调用方应留在可信 M-mode 处理恢复，无法继续用原域上下文交接。
 
-接下来使用 CSR 指令：
+`PROBE_UNSUPPORTED` 表示本次请求与读回不匹配，原因可以是 `MODE` 不可用，也可以是 PPN 被调整或 SDID 探测返回了不符合预期的位。若要在日志里区分，先检查 `readback >> 60`，再检查 `readback & MMPT_PPN_MASK`，最后看 SDID 字段。输出参数 `sdidlen` 只在原配置确认恢复之后更新。调用者应在每个参与域运行的 Hart 上核对能力和表配置。
 
-```cpp
-static inline uint64_t read_mmpt(void)
+### 4.9.3 对照 OpenSBI 的 CSR 访问探测
+
+OpenSBI 的 `hart_detect_features()` 用 `csr_read_allowed()` 探测部分可选 CSR。宏先清零 `trap.cause`，用 `csrrw` 临时改写 `mtvec`，再用 `csrr` 尝试读目标 CSR。若触发异常，`__sbi_expected_trap` 记录原因，并让执行返回到恢复原 `mtvec` 的指令。因每次调用都重置 cause，两个 CSR 探测可以复用同一个 `trap` 对象。目标 CSR 编号作为汇编立即数传入，所以调用处使用常数。 [OpenSBI CSR 探测宏](https://github.com/riscv-software-src/opensbi/blob/bc4da35fa79d31351a9ebf9c969c120733461cb4/include/sbi/sbi_csr_detect.h#L17-L34) · [OpenSBI 预期异常入口](https://github.com/riscv-software-src/opensbi/blob/bc4da35fa79d31351a9ebf9c969c120733461cb4/lib/sbi/sbi_expected_trap.S) · [OpenSBI Hart 能力探测](https://github.com/riscv-software-src/opensbi/blob/bc4da35fa79d31351a9ebf9c969c120733461cb4/lib/sbi/sbi_hart.c#L511)
+
+下面的接入示例直接使用 OpenSBI 的头文件。调用点位于已选择 expected-trap 入口的 M-mode 初始化阶段，并确保探测时屏蔽普通机器中断。两个 CSR 都读成功后才发布结果。
+
+```c
+/* file: opensbi_smsd_preflight.c */
+#include <sbi/sbi_csr_detect.h>
+
+bool lab_opensbi_probe_smsd_csrs(unsigned long *mmpt, unsigned long *msdcfg)
 {
-    uint64_t value;
+    struct sbi_trap_info trap = { 0 };
 
-    __asm__ volatile (
-        "csrr %0, 0x382"
-        : "=r"(value)
-    );
+    unsigned long mmpt_value = csr_read_allowed(0x382, &trap);
+    if (trap.cause)
+        return false;
 
-    return value;
+    unsigned long msdcfg_value = csr_read_allowed(0x74e, &trap);
+    if (trap.cause)
+        return false;
+
+    *mmpt = mmpt_value;
+    *msdcfg = msdcfg_value;
+    return true;
+}
+```
+
+两次读取都成功只能说明在当前 Hart 上可以读这两个 CSR，即使 `msdcfg_value=0` 也应保留该结果。执行 fence 前仍需确认可信平台声明及扩展版本，然后用 §4.9.2 核对目标 `MODE` 和根表能否写入。验证已安装的 MPT 确实保护目标访问还需要 Chapter 06 的低权限访存对照。
+
+OpenSBI Smsd RFC v7 第 5/6 篇中，可以把三步对应到实际代码。`sbi_mpt_init()` 先查 `SBI_HART_EXT_SMSD`。`init_mpt_mode()` 在 RV64 上依次调用 `probe_mode()` 尝试 Smmpt64、Smmpt52、Smmpt43，只比较读回的 MODE。`probe_sdidlen()` 用选定模式和全 1 的 SDID 字段写入，取回标签位数，最后恢复原 CSR。RFC 在启动阶段作模式枚举时使用 PPN 0。§4.9.2 使用固件准备的根表，并额外比较 PPN、验证掩码和恢复读回，因此回答的是这组具体配置能否保留。 [OpenSBI Smsd RFC v7，第 5/6 篇](https://lore-kernel.gnuweeb.org/opensbi/20261102043400.287938-3-rahul.pathak%40oss.qualcomm.com/T/)
+
+### 4.9.4 在宿主机验证读回和恢复分支
+
+以下示例用可控的写入和读回序列驱动 §4.9.2 的 C 探测函数。每次写 CSR 的预期值都列在表中，可以检查编出的试探值、恢复写入次数和错误码。`saved_mmpt` 采用另一张根表，以便检查探测完成后确实写回了原来的 PPN。
+
+```c
+/* file: mmpt_probe_host.c */
+#include <assert.h>
+#include <limits.h>
+#include <stdio.h>
+#include "mmpt_probe.c"
+
+static const uint64_t saved_mmpt = UINT64_C(0x1000000000080020);
+static const uint64_t trial_mmpt = UINT64_C(0x1000000000080010);
+static const uint64_t root_pa = UINT64_C(0x80010000);
+static const uint64_t sdid_mask_3 = UINT64_C(7) << MMPT_SDID_SHIFT;
+
+struct csr_step {
+    uint64_t written;
+    uint64_t readback;
+};
+
+static struct csr_step steps[3];
+static unsigned step_count;
+static unsigned step_index;
+
+uint64_t lab_mmpt_read(void)
+{
+    return saved_mmpt;
 }
 
-static inline void write_mmpt(uint64_t value)
+uint64_t lab_mmpt_write_sync(uint64_t value)
 {
-    __asm__ volatile (
-        "csrw 0x382, %0"
-        :
-        : "r"(value)
-        : "memory"
-    );
+    assert(step_index < step_count);
+    assert(value == steps[step_index].written);
+    return steps[step_index++].readback;
+}
+
+static void check_probe(uint64_t first_readback, uint64_t sdid_readback,
+                        uint64_t restored, enum probe_result expected,
+                        unsigned expected_sdidlen)
+{
+    unsigned sdidlen = UINT_MAX;
+
+    step_count = 0;
+    step_index = 0;
+    steps[step_count++] = (struct csr_step){trial_mmpt, first_readback};
+    if (first_readback == trial_mmpt)
+        steps[step_count++] = (struct csr_step){
+            trial_mmpt | MMPT_SDID_FIELD, sdid_readback
+        };
+    steps[step_count++] = (struct csr_step){saved_mmpt, restored};
+
+    assert(lab_probe_mmpt(MMPT_SMMPT43, root_pa, &sdidlen) == expected);
+    assert(step_index == step_count);
+    assert(sdidlen == expected_sdidlen);
+}
+
+int main(void)
+{
+    check_probe(trial_mmpt, trial_mmpt | sdid_mask_3, saved_mmpt, PROBE_OK, 3);
+    check_probe(trial_mmpt, trial_mmpt, saved_mmpt, PROBE_OK, 0);
+    check_probe(0, 0, saved_mmpt, PROBE_UNSUPPORTED, UINT_MAX);
+    check_probe(trial_mmpt ^ 1, 0, saved_mmpt, PROBE_UNSUPPORTED, UINT_MAX);
+    check_probe(trial_mmpt, trial_mmpt | (UINT64_C(5) << MMPT_SDID_SHIFT),
+                saved_mmpt, PROBE_UNSUPPORTED, UINT_MAX);
+    check_probe(trial_mmpt, trial_mmpt | sdid_mask_3,
+                0, PROBE_RESTORE_FAILED, UINT_MAX);
+
+    unsigned sdidlen = UINT_MAX;
+    step_count = 0;
+    step_index = 0;
+    assert(lab_probe_mmpt(MMPT_SMMPT64, root_pa + 0x1000, &sdidlen) ==
+           PROBE_BAD_INPUT);
+    assert(step_index == 0 && sdidlen == UINT_MAX);
+    puts("mmpt probe checks passed");
+    return 0;
 }
 ```
 
-从汇编角度，关键只有两条：
+用文末综合实验的脚本提取代码，然后执行以下两行。预期输出为 `mmpt probe checks passed`。
 
-```bash
-csrr  t0, 0x382
-csrw  0x382, t1
+```sh
+cc -std=c11 -Wall -Wextra -Werror "$lab_dir/mmpt_probe_host.c" -o "$lab_dir/mmpt_probe_host"
+"$lab_dir/mmpt_probe_host"
 ```
 
-第一条从 `mmpt` CSR 读取到通用寄存器 `t0`。
-
-第二条将 `t1` 写入 `mmpt`。
-
-这里 `0x382` 就是规范定义的 CSR Number。在支持该扩展的汇编工具链中，也可以使用符号名称 `mmpt`。
-
-这些指令应当由具备相应权限的 M-mode Firmware 执行。普通 Linux S-mode 不能直接修改它。
-
-C 代码中的 `"memory"` 只形成编译器层面的约束，**不代表**硬件已经完成 `MPT Cache` 同步。
-
-### 构造 Domain 配置
-
-例如：
-
-```cpp
-uint64_t linux_mmpt = mmpt_encode(1, 1, 0x81000000);
-
-uint64_t optee_mmpt = mmpt_encode(1, 2, 0x82000000);
-```
-
-在 RV64 上，理论编码结果分别为：
-
-```bash
-Linux:
-0x1010000000081000
-
-OP-TEE:
-0x1020000000082000
-```
-
-硬件是否接受这个具体配置，仍取决于实际支持的模式及 SDID 位数。
+固件侧读回可以对照 QEMU Smsd v9 的 `target/riscv/csr.c::write_mmpt()` 与 `tests/tcg/riscv64/test-smsd-csr.S`。测试循环逐个写入 MODE 编码，分开断言读回的 MODE、SDID、PPN。例如试探 `PPN=0x80407` 时，QEMU 对 Smmpt64 期待读回 `0x80400`，对 Bare 期待读回 0。该模型对不支持的 MODE 选择 Bare，SDAP 允许具体实现按 WARL 规则产生合法读回。补丁还分别注册了 `SDIDLEN=0/3/6` 的测试和关闭 Smsd 时的非法指令测试，可以用来区分 CSR 不可访问与字段读回发生变化。 [QEMU Smsd v9，第 1、6、9 篇](https://lore-kernel.gnuweeb.org/qemu-devel/c8c30db95743518056af570e386d92f644b2f050.1797007500.git.zhiwei_liu%40linux.alibaba.com/T/)
 
 ## 4.10 一次 Domain Switching 究竟需要做什么？
 
-来看一个更接近实际的软件设计。
+在 OpenSBI `bc4da35`，从 `sbi_domain_context_enter()` 跟到 `switch_to_next_domain_context()`，可看到代码交换 S-mode CSR 和 trap frame，然后分别调用 `sbi_hart_protection_unconfigure()`、`sbi_hart_protection_configure()`。首次交接则沿 `sbi_hsm_hart_start_finish()` → `sbi_hart_switch_mode()` 读。在进入非虚拟 S-mode 的分支，helper 会将 `satp` 写零，再用 `mret` 进入下一阶段。若下一阶段是 OP-TEE，它从 Bare 翻译环境开始，稍后由 `enable_mmu` 安装自己的页表。 [OpenSBI 域切换](https://github.com/riscv-software-src/opensbi/blob/bc4da35fa79d31351a9ebf9c969c120733461cb4/lib/sbi/sbi_domain_context.c#L108-L193) · [OpenSBI Hart 交接](https://github.com/riscv-software-src/opensbi/blob/bc4da35fa79d31351a9ebf9c969c120733461cb4/lib/sbi/sbi_hart.c#L829-L855)
 
-假设：
+| 需要定位的操作 | 加入 Smsd 时关注什么 |
+| --- | --- |
+| 保存源域执行现场和已分配 Hart 信息 | 保存 GPR、trap frame、S-mode CSR，必要时保存 FP/Vector、H/VS、计时器和中断状态 |
+| 安装目标域内存保护 | 目标 MPT 必须已经建好并对当前 Hart 可见。检查实际 `mmpt` 与目标匹配，应用目标 PMP/Smepmp 策略 |
+| 恢复 `satp` 和更新翻译上下文 | 标签或地址空间被复用时，在正确 SDID 下补做适用的 `SFENCE.VMA`。若启用 H，另审查 `HFENCE` 的范围 |
+| 第一次或恢复后的 `mret` | 入口、栈、异常向量、页表以及 M-mode 返回状态都对应目标域。核对已有 helper 是否会重新写 `satp` 等 CSR |
 
-```bash
-Current Domain: Linux
-Target Domain : OP-TEE
-Hart          : 0
+OpenSBI Smsd RFC v7 给出了更直接的阅读路径。先在 `lib/sbi/sbi_mpt.c` 找 `sbi_mpt_hart_activate_for_domain()`，看它如何从 `sbi_domain` 取 MPT 私有状态。继续看 `sbi_mpt_hart_activate()`，它把根表 PA 右移成 PPN，通过所选模式的 `encode_mmpt()` 编码，再写 CSR、执行 fence、记录 Hart 上的软件状态。v7 仍是评审补丁。移植时要用本篇 Frozen 语义复核读回检查、SDID 复用与翻译同步的范围。 [OpenSBI Smsd RFC v7，第 5/6 补丁](https://lore-kernel.gnuweeb.org/opensbi/20261102043400.287938-3-rahul.pathak%40oss.qualcomm.com/T/)
+
+实际的切换例程要让低权限上下文只在提交后可见。若 `mmpt` 读回不符，仍由 M-mode 处理，恢复源域的保护和执行现场后才允许回到源域。S-mode OP-TEE 自己安装 VA 翻译。其 `enable_mmu` 读取当前 Hart 的 `boot_mmu_config.satp[]` 后执行以下指令。 [OP-TEE RISC-V 启动汇编](https://github.com/OP-TEE/optee_os/blob/bffdda07ee61910cc63f45c45838fb2b59288c71/core/arch/riscv/kernel/entry.S#L495-L515)
+
+```asm
+    LDR     a2, 0(a1)
+    csrw    CSR_SATP, a2
+    sfence.vma zero, zero
 ```
 
-最基本的流程：
+`enable_mmu` 本身位于 `.identity_map`，从物理寻址切到新页表后，紧随 `csrw` 的指令仍能在同一地址取到。启用 ASLR 时，后面的代码再用偏移更新 `gp/tp/sp/ra`。在这之前，RDSM 已经为目标域安装 MPT，允许早期代码所在页取指，并允许页表的隐式读取和临时栈的读写。若第一次取指失败，逐项核对 `satp` 选中的页表、页表页的 MPT 权限和最终指令页的执行权限。
 
-```bash
-Linux S-mode
-     |
-     | ecall / platform-defined entry
-     v
-M-mode RDSM
-     |
-     +-- Save Linux execution context
-     |
-     +-- Validate target Domain
-     |
-     +-- Prepare OP-TEE context
-     |
-     +-- Perform required synchronization
-     |
-     +-- Program mmpt
-     |
-     +-- Restore OP-TEE execution context
-     |
-     +-- Set return privilege and target PC
-     |
-     v
-mret
-     |
-     v
-OP-TEE S-mode
-```
+### 4.10.1 实验记录
 
-可以使用下面的抽象代码解释：
-
-```cpp
-struct sd_memory_context {
-    uint64_t mmpt_value;
-};
-
-void switch_memory_context(
-    const struct sd_memory_context *next)
-{
-    /*
-     * Precondition:
-     * The target MPT is initialized and synchronized.
-     * Any required invalidation has been completed.
-     */
-    write_mmpt(next->mmpt_value);
-}
-```
-
-这个函数只执行 `Memory Protection Context` 更新，绝对不是一个完整的 Domain Switch。
-
-真实实现还必须考虑：
-
-- `GPR`、`PC` 和 `Stack Pointer`。
-- `satp`、`sstatus`、`stvec` 等执行上下文。
-- `Interrupt Delegation` 与中断资源隔离。
-- `PMP`/`Smepmp` 访问权限。
-- MPT 更新可见性和 SDID 复用。
-- FPU、Vector、Debug 等需要隔离的状态。
-- Context 中敏感信息的保存位置与访问权限。
-
-这里要建立一个重要的安全不变量：
-
-> 从 RDSM 准备把控制权交给目标 Domain 开始，到目标 Domain 真正执行其第一条指令，所有影响访问权限的架构状态必须与目标 Domain 的安全策略一致。
-
-尤其是：
-
-```bash
-新的执行上下文
-          +
-新的 MPT Protection Context
-          +
-正确的硬件缓存状态
-          =
-安全的 Domain Entry
-```
-
-如果这三者不一致，即使 `mmpt` 寄存器内容看起来正确，也不能证明 `Domain Switching` 安全。
+在 §综合实验 中将汇编与 C 编译成 RV64 对象文件，并在反汇编中定位 CSR `0x382`、两条 `0x32000073` 与函数返回。目标支持 Smsd 时，再用同一接口记录 `saved / request / readback / restored`，比较 4 KiB 对齐的 Smmpt43 根表、32 KiB 对齐的 Smmpt64 根表和 SDIDLEN 为 0 的实现。读回能力需要在实际目标执行，汇编对象只用于核对编码。
 
 ## 4.11 `mmpt` 不代表什么？
 
@@ -563,7 +676,7 @@ void switch_memory_context(
 | `csrw mmpt` 自动同步 MPT        | 没有这一保证             |
 | M-mode 访问也一定经过 MPT          | MPT 根据有效特权模式判断是否生效 |
 
-规范规定，只有当 Effective Privilege Mode 不是 M-mode 时，`mmpt` 才参与对应的内存保护查询。这里的 Effective Privilege Mode 很重要，例如 M-mode 设置 `MPRV` 后执行某些访存时，不能简单用当前正在执行的代码属于 M-mode 来判断。
+硬件按有效特权决定 `mmpt` 是否活跃。举例来说，M-mode 以 `MPRV=1, MPP=S` 执行数据 load/store 时，数据访问采用 S-mode 的有效特权，若当前 `mmpt.MODE` 为分页保护模式，就要经过该域的 MPT。MPRV 只改变数据访问使用的权限，固件取指仍以 M-mode 执行。探测临时 `mmpt` 期间应清除 MPRV，并避免回调使用低权限访问，直到恢复可信上下文。 [Smsd 活跃条件](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smsd.html) · [RISC-V MPRV 语义](https://docs.riscv.org/reference/isa/priv/machine.html)
 
 ## Chapter 04 — Staff Engineer 自测题
 
@@ -648,13 +761,14 @@ Linux 正在不断分配和回收 4 KiB Page，其中部分页面需要动态交
 ```bash
 Physical DDR
 
-0x80000000  Linux
-0x80001000  Linux
-0x80002000  OP-TEE
-0x80003000  Linux
-0x80004000  OP-TEE
-0x80005000  Shared
-0x80006000  Linux
+# 单独的碎片化示例
+0xA4000000  Linux
+0xA4001000  Linux
+0xA4002000  OP-TEE
+0xA4003000  Linux
+0xA4004000  OP-TEE
+0xA4005000  Shared
+0xA4006000  Linux
 ...
 ```
 
@@ -784,13 +898,13 @@ Smmpt43 Non-leaf 编码：
 假设：
 
 ```
-Next-level MPT PA = 0x81001000
+Next-level MPT PA = 0x80021000
 ```
 
 则：
 
 ```
-PPN = 0x81001
+PPN = 0x80021
 ```
 
 编码为：
@@ -802,7 +916,7 @@ MPTE = (PPN << 10) | 1
 结果：
 
 ```
-MPTE = 0x0000000020400401
+MPTE = 0x0000000020008401
 ```
 
 其中：
@@ -810,7 +924,7 @@ MPTE = 0x0000000020400401
 ```
 V = 1
 L = 0
-PPN = 0x81001
+PPN = 0x80021
 ```
 
 注意这里是 `PPN << 10`，不是 `PPN << 12`。
@@ -859,12 +973,12 @@ Leaf MPTE 的结构不同：
 假设物理内存：
 
 ```bash
-0x90000000 – 0x90000FFF  RW
-0x90001000 – 0x90001FFF  RW
-0x90002000 – 0x90002FFF  NO ACCESS
-0x90003000 – 0x90003FFF  RX
+0xC0000000 – 0xC0000FFF  RW
+0xC0001000 – 0xC0001FFF  RW
+0xC0002000 – 0xC0002FFF  NO ACCESS
+0xC0003000 – 0xC0003FFF  RX
 ...
-0x9000F000 – 0x9000FFFF  RW
+0xC000F000 – 0xC000FFFF  RW
 ```
 
 每 4 KiB 页面需要独立权限。
@@ -899,227 +1013,28 @@ XWR[15] -> Page 15
 
 这意味着它不需要牺牲 4 KiB 保护粒度，就可以显著压缩权限表规模。
 
-## 5.7 完整手工案例：查询 `0x90023128`
+## 5.7 完整手工案例：查询 `0xC0023128`
 
-现在开始本章最重要的实验。
+选 OP-TEE 的 `mmpt=0x1020000000080020`。`PPN=0x80020` 左移 12 位得到根表 PA `0x80020000`。用下面的 RV64 表达式算 SPA 索引。
 
-假设当前 Hart：
-
-```
-MODE     = Smmpt43
-SDID     = 1
-Root MPT = 0x81000000
-```
-
-CPU 要访问的物理地址：
-
-```
-PA = 0x0000000090023128
+```c
+uint64_t pa = UINT64_C(0xC0023128);
+unsigned pn2 = (pa >> 34) & 0x1ffu; /* 0x000 */
+unsigned pn1 = (pa >> 25) & 0x1ffu; /* 0x060 */
+unsigned pn0 = (pa >> 16) & 0x1ffu; /* 0x002 */
+unsigned offset = pa & 0xffffu;     /* 0x3128 */
+unsigned pi = offset >> 12;         /* 3 */
 ```
 
-我们手动完成三级 MPT Walk。
+查表公式为 `mpte_pa = table_pa + index * 8`。分支条目先解出 `mpte[53:10]` 的子表 PPN，再左移 12 位。
 
-### Step 1：拆分 PA
+| 级别 | 当前表 PA | 索引 | MPTE PA | 读回 MPTE | 下一步 |
+| --- | --- | --- | --- | --- | --- |
+| L2 | `0x80020000` | `0x000` | `0x80020000` | `0x20008401` | PPN `0x80021` → L1 表 `0x80021000` |
+| L1 | `0x80021000` | `0x060` | `0x80021300` | `0x20008801` | PPN `0x80022` → L0 表 `0x80022000` |
+| L0 | `0x80022000` | `0x002` | `0x80022010` | `0x60003` | 普通叶，`pi=3` |
 
-公式：
-
-```cpp
-pn2 = (pa >> 34) & 0x1ff;
-pn1 = (pa >> 25) & 0x1ff;
-pn0 = (pa >> 16) & 0x1ff;
-
-range_offset = pa & 0xffff;
-```
-
-计算结果：
-
-| 字段           | 结果       |
-| ------------ | -------- |
-| pn[2]        | `0x000`  |
-| pn[1]        | `0x048`  |
-| pn[0]        | `0x002`  |
-| Range Offset | `0x3128` |
-
-可以看到，这个地址的三级 Index 分别是：
-
-```
-0 → 72 → 2
-```
-
-### Step 2：查询 Level 2
-
-Root MPT：
-
-```
-Root PA = 0x81000000
-```
-
-由于每个 MPTE 是 8 Byte：
-
-MPTE(PA) = RootPA + Index * 8
-
-因此：
-
-```bash
-MPTE PA = 0x81000000 + 0 * 8
-        = 0x81000000
-```
-
-假设读出的内容是：
-
-```
-0x0000000020400401
-```
-
-解码得到：
-
-```
-V = 1
-L = 0
-Next PPN = 0x81001
-```
-
-所以：
-
-```
-Next-level MPT PA = 0x81001000
-```
-
-### Step 3：查询 Level 1
-
-Level 1 MPT：
-
-```
-Base = 0x81001000
-Index = 0x48
-```
-
-于是：
-
-```
-MPTE PA = 0x81001000 + 0x48 * 8
-        = 0x81001240
-```
-
-假设 MPTE 内容是：
-
-```
-0x0000000020400801
-```
-
-解码：
-
-```
-V = 1
-L = 0
-Next PPN = 0x81002
-```
-
-接着查找：
-
-```
-Level 0 Base = 0x81002000
-```
-
-### Step 4：查询 Level 0
-
-```
-Base  = 0x81002000
-Index = 0x002
-```
-
-因此：
-
-```
-MPTE PA = 0x81002000 + 2 * 8
-        = 0x81002010
-```
-
-假设此处读出一个 Leaf：
-
-```
-MPTE = 0x0000000000060003
-```
-
-它的含义：
-
-```
-V = 1
-L = 1
-N = 0
-
-XWR[3] = 011 (Read + Write)
-其他 XWR = 000
-```
-
-### Step 5：确定使用哪一组 XWR
-
-因为当前 Leaf 位于 Level 0，所以使用：
-
-```
-PA[15:12]
-```
-
-即 Range Offset 的高 4 bit。
-
-对于：
-
-```
-Range Offset = 0x3128
-```
-
-得到：
-
-```
-pi = 3
-```
-
-因此硬件读取：
-
-```
-XWR[3] = 011
-```
-
-最终结果：
-
-![](img/mpt_result_check.png)
-
-这次查找路径总结如下：
-
-```bash
-PA = 0x90023128
-
-Level 2
-  Table = 0x81000000
-  Index = 0
-  Entry = 0x81000000
-  Result: Next Table = 0x81001000
-           |
-           v
-Level 1
-  Table = 0x81001000
-  Index = 72
-  Entry = 0x81001240
-  Result: Next Table = 0x81002000
-           |
-           v
-Level 0
-  Table = 0x81002000
-  Index = 2
-  Entry = 0x81002010
-  Result: Leaf MPTE = 0x60003
-           |
-           v
-  PA[15:12] = 3
-           |
-           v
-  XWR[3] = 011
-           |
-           v
-        Read/Write
-```
-
-到这里，我们已经能够独立解释硬件如何从一个物理地址找到访问权限。
+在 L0，`0x60003` 的低位给出 `V=1,L=1,N=0`。组 3 的位移为 `8 + 3 * 3 = 17`，`(0x60003 >> 17) & 7` 得到 `011`，允许读写。相邻地址 `0xC0024128` 仍会查同一 MPTE，但改用组 4，当前值为 `000`。硬件采用最终选中组的 XWR，邻组若出现保留的 XWR 编码，也只影响选中它的访问。§6.9 的代码会打印这些表项地址并验证两种情况。 [MPT 规范查询规则](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smmpt.html)
 
 ## 5.8 更高层级的 Leaf：为什么可以提前结束查询？
 
@@ -1148,17 +1063,17 @@ Level 1 Entry
 
 16 组权限总计：
 ```bash
-16 * 2MB = 32MB
+16 * 2 MiB = 32 MiB
 ```
 
 对于 Level 2，同理：
 ```bash
-16 * 1GB = 16GB
+16 * 1 GiB = 16 GiB
 ```
 
 在实际 Firmware 中，如果一整段连续内存使用相同权限，就没有必要总是构建 Level 0 表。
 
-例如某个 Domain 有一段 1 GiB 连续 RW Memory，可以考虑在 Level 2 的一个 Leaf 中，设置对应的 XWR Tuple。
+例如某个 Domain 有一段起点按 1 GiB 对齐的连续 RW 区间，可以在 Level 2 的一个普通叶中设置对应的 XWR 组。
 
 这样不仅节省 MPT 内存，还减少查表层数。
 
@@ -1194,7 +1109,7 @@ G = range encoding
 
 对于当前 Smmpt43 规范，定义的 G 值为 4，对应 `2 ^ (G + 1) = 32` 个连续 MPTE 构成的 NAPOT 范围。
 
-在相应层级上，这支持将 2 MiB 或 1 GiB 的连续权限区域作为单个权限缓存项处理。规范允许实现不进行这种缓存压缩，因此 NAPOT 的架构作用是表达相同的权限，并提供潜在的缓存优化机会，而不是要求硬件必须采用某一种特定 Cache 结构。
+按 L0 和 L1 分别算，32 个 L0 MPTE × 64 KiB = 2 MiB，32 个 L1 MPTE × 32 MiB = 1 GiB。每项都需要适当对齐，并写入组内一致的编码。普通 L1 叶也可用一个 tuple 表示 2 MiB。选择 L0 NAPOT 时仍需要 32 个 L0 MPTE，收益主要来自硬件可能合并的权限缓存。RV64 NAPOT 叶使用 `XWR[10:8]`、`G[15:12]`，位 11 和其他保留位按格式写零。例如 RW 组的每个 MPTE 写 `(4 << 12) | (3 << 8) | 7 = 0x4307`。 [MPT 规范 NAPOT 格式](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smmpt.html)
 
 需要特别注意，NAPOT 并不是简单地只将其中一个 MPTE 设置成 N=1 就能完成映射。连续 MPTE 组必须满足规范的编码与一致性要求。
 
@@ -1209,12 +1124,12 @@ G = range encoding
 因此 Leaf MPTE 数量为：
 
 ```bash
-16GB / 64KB = 262144
+16 GiB / 64 KiB = 262144
 ```
 
 每个 MPTE 占 8 Byte：
 ```bash
-262144 * 8 = 2MB
+262144 * 8 B = 2 MiB
 ```
 
 如果是一个完整、连续、对齐的 16 GiB Smmpt43 地址范围，采用最深三级表，还需要：
@@ -1225,7 +1140,7 @@ G = range encoding
 
 因此总计：
 ```bash
-2MB + 8KB
+2 MiB + 8 KiB
 ```
 
 这说明 SMMPT 可以使用相对少的内存来实现细粒度物理内存保护。
@@ -1236,78 +1151,142 @@ G = range encoding
 
 这些性能机制会在 Chapter 08/09 中进一步展开。
 
-## 5.11 参考实现：一个简化的 MPT Builder
+## 5.11 C 实战：为两个域构造静态 MPT
 
-为了将理论落到代码，先实现两个最基本的 MPTE 编码函数。
+下面的构建器用宿主机数组模拟一小块固件表内存。每个 `page[i]` 有 512 个条目，在模拟物理地址上占一张 4 KiB 表。把页表当作数组操作之前，先确认它来自该域自己的表页池。Linux 和 OP-TEE 分别拥有一个池，表页地址只用于课堂计算。§6.9 的 walker 会通过读取回调使用同一套布局。
 
-```cpp
-#include <stdint.h>
-#include <assert.h>
+```c
+/* file: mpt43_build.h */
+#ifndef MPT43_BUILD_H
+#define MPT43_BUILD_H
 
-#define MPTE_V  (1ULL << 0)
-#define MPTE_L  (1ULL << 1)
+#include "mmpt_format.h"
+#include <stddef.h>
+#include <string.h>
 
-#define MPTE_PPN_SHIFT 10
-#define MPTE_XWR_SHIFT 8
+#define MPT_PAGE_SIZE 4096
+#define MPT_ENTRIES   512
+#define MPT_POOL_SIZE  4
 
-static uint64_t make_nonleaf(uint64_t next_pa)
+#define MPTE_V UINT64_C(1)
+#define MPTE_L UINT64_C(2)
+#define MPTE_N UINT64_C(4)
+
+#define MPTE_NONLEAF_MASK (MPTE_V | (MMPT_PPN_MASK << 10))
+#define MPTE_LEAF_MASK    (MPTE_V | MPTE_L | (UINT64_C(0xffffffffffff) << 8))
+#define MPTE_NAPOT_MASK   (MPTE_V | MPTE_L | MPTE_N | (UINT64_C(7) << 8) | \
+                           (UINT64_C(15) << 12))
+
+enum mpt_perm { MPT_R = 1, MPT_W = 2, MPT_X = 4 };
+
+struct mpt_image {
+    uint64_t base;
+    unsigned used; /* page[0] is the root */
+    _Alignas(MPT_PAGE_SIZE) uint64_t page[MPT_POOL_SIZE][MPT_ENTRIES];
+};
+
+_Static_assert(sizeof(((struct mpt_image *)0)->page[0]) == MPT_PAGE_SIZE,
+               "one table occupies one page");
+
+static inline unsigned mpt43_pn(uint64_t spa, unsigned level)
 {
-    assert((next_pa & 0xfff) == 0);
-
-    return ((next_pa >> 12) << MPTE_PPN_SHIFT) |
-           MPTE_V;
+    return (spa >> (16 + 9 * level)) & 0x1ffu;
 }
 
-static uint64_t make_leaf(
-    unsigned subpage,
-    unsigned xwr)
+static inline unsigned mpt43_pi(uint64_t spa, unsigned level)
 {
-    assert(subpage < 16);
-    assert(xwr <= 7);
-    assert(xwr != 2 && xwr != 6);
-
-    return MPTE_V | MPTE_L |
-           ((uint64_t)xwr <<
-            (MPTE_XWR_SHIFT + subpage * 3));
+    return (spa >> (12 + 9 * level)) & 0xfu;
 }
+
+static inline bool mpt_xwr_valid(unsigned xwr)
+{
+    return xwr <= 7 && (!(xwr & MPT_W) || (xwr & MPT_R));
+}
+
+static inline uint64_t mpt_branch(uint64_t child_pa)
+{
+    return MPTE_V | ((child_pa >> 12) << 10);
+}
+
+static inline uint64_t mpt_child_pa(uint64_t branch)
+{
+    return ((branch >> 10) & MMPT_PPN_MASK) << 12;
+}
+
+static inline bool mpt_image_init(struct mpt_image *image, uint64_t base)
+{
+    if (base % MPT_PAGE_SIZE ||
+        base > (UINT64_C(1) << 56) - MPT_POOL_SIZE * MPT_PAGE_SIZE)
+        return false;
+
+    image->base = base;
+    image->used = 1;
+    memset(image->page[0], 0, sizeof(image->page[0]));
+    return true;
+}
+
+static inline uint64_t *mpt_table(struct mpt_image *image, uint64_t pa)
+{
+    if (pa < image->base || pa % MPT_PAGE_SIZE)
+        return NULL;
+    uint64_t index = (pa - image->base) / MPT_PAGE_SIZE;
+    return index < image->used ? image->page[index] : NULL;
+}
+
+static inline bool mpt43_set_4k(struct mpt_image *image, uint64_t spa,
+                                unsigned xwr)
+{
+    if ((spa >> 43) || spa % MPT_PAGE_SIZE || !mpt_xwr_valid(xwr))
+        return false;
+
+    uint64_t table_pa = image->base;
+    for (unsigned level = 2; level > 0; --level) {
+        uint64_t *table = mpt_table(image, table_pa);
+        if (!table)
+            return false;
+        uint64_t *entry = &table[mpt43_pn(spa, level)];
+        if (!(*entry & MPTE_V)) {
+            if (image->used == MPT_POOL_SIZE)
+                return false;
+            unsigned child = image->used++;
+            memset(image->page[child], 0, sizeof(image->page[child]));
+            *entry = mpt_branch(image->base + child * MPT_PAGE_SIZE);
+        }
+        if (*entry & ~MPTE_NONLEAF_MASK)
+            return false; /* course builder only expands empty branches */
+        table_pa = mpt_child_pa(*entry);
+    }
+
+    uint64_t *table = mpt_table(image, table_pa);
+    if (!table)
+        return false;
+    uint64_t *entry = &table[mpt43_pn(spa, 0)];
+    uint64_t leaf = (*entry & MPTE_V) ? *entry : MPTE_V | MPTE_L;
+    if (!(leaf & MPTE_L) || (leaf & ~MPTE_LEAF_MASK))
+        return false;
+
+    unsigned shift = 8 + 3 * mpt43_pi(spa, 0);
+    leaf &= ~(UINT64_C(7) << shift);
+    *entry = leaf | ((uint64_t)xwr << shift);
+    return true;
+}
+
+#endif
 ```
 
-例如：
+读代码时依次跟踪三件事。
 
-```cpp
-uint64_t l2_entry = make_nonleaf(0x81001000);
+1. `mpt43_pn()` 选择每张表中的 MPTE。`mpt43_pi()` 选择叶中哪组 XWR。两者都从同一个 SPA 取位，但参与不同层次的寻址。
+2. 空分支先取一个全零子表，再写父条目。`mpt_branch()` 使用子表的**模拟物理地址**，宿主机数组指针只供 C 访问。这一区分能避免移植时将固件虚拟地址或指针直接写进 PPN。
+3. 对页 `0xC0023000`，`pi=3`，写入权限组 3 时移动 `8 + 3 × 3 = 17` 位。传 `xwr=3` 得到 `0x60003`，传 `xwr=0` 得到有效但拒绝访问的 `0x3`。同一个叶条目的其他组保留原样。输入两个相邻页就可以检验是否误清了相邻权限。
 
-uint64_t l1_entry = make_nonleaf(0x81002000);
+这段代码用来构建**尚未发布**的静态表。失败时由调用者丢弃该镜像，前面已经分配的分支不会进入活动 `mmpt`。固件实际使用时，把池换成受保护的表页分配器，确保写入适合 `mstatus.MBE` 的表项字节序。运行时改表另需自然对齐的完整宽度访问、并发与发布协议，以及适用的本地和远端同步。
 
-uint64_t l0_entry = make_leaf(3, 0b011);
-```
+### 5.11.1 对照 OpenSBI RFC 如何做完整的区域构建
 
-结果：
+从 Smsd RFC v7 的 `mpt_state_finalize()` 开始。它先分配根表，再把 `sbi_domain` 的区域权限转换为 MPT XWR。接下来进入 `smmpt43_map_range()`，逐个跟踪 `rv64_best_level()`、`rv64_walk_alloc()` 和 `rv64_split_leaf()`。该补丁为根域建立默认映射，再覆盖域区域和固件拒绝窗口。本篇静态示例以空表起步，仅填授予的页或显式拒绝项。移植评审要核对目标域的缺省权限以及重叠区域优先级，不能直接套用 RFC 默认策略。 [OpenSBI Smsd RFC v7 区域构建](https://lore-kernel.gnuweeb.org/opensbi/20261102043400.287938-3-rahul.pathak%40oss.qualcomm.com/T/)
 
-```bash
-l2_entry = 0x20400401
-l1_entry = 0x20400801
-l0_entry = 0x60003
-```
-
-这些值正好与前面的手工计算一致。
-
-在真实 Firmware 中，还需要更完善的逻辑，包括：
-
-- MPT Page Allocation。
-- Page Table Zero Initialization。
-- MPTE Reserved Bits 检查。
-- Leaf Split / Merge。
-- 并发更新。
-- MPT Cache Synchronization。
-- 物理地址与平台 PMA 的合法性检查。
-- 对下一层 MPT 物理内存的可信保护。
-
-尤其应当遵循一个原则：
-
-绝不能在尚未完成权限表初始化与同步时，就把未受信任的 Domain 放入新的 MPT Context 执行。
-
-还有一个常见编码错误：使用普通 `uint64_t` 位域结构体表示 MPTE 时，其布局可能受到编译器、ABI 和 Endianness 影响。在 Firmware 中，显式 Shift/Mask 通常更容易审计。
+例如，若要将某个 Level 1 普通叶拆成 Level 0 表，先为每个子 MPTE 从原父叶选出权限。Level 1 的 XWR 组覆盖 2 MiB，每个 Level 0 MPTE 覆盖 64 KiB，因此一个父权限组对应 `2 MiB / 64 KiB = 32` 个子 MPTE。子项 `child_index >> 5` 选父权限组，子项自己的 16 个 4 KiB 组先继承同一权限。等整个子表建好后，才将父叶替换成分支并按发布协议同步。在下一章的宿主机练习中可把 Level 1 临时设成叶，比较地址不变时步数和 `pi` 如何变化。 [MPT 叶查询规则](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smmpt.html)
 
 ## 5.12 必须理解的三个底层细节
 
@@ -1327,7 +1306,7 @@ MPT 位于物理内存中。
 
 当 MPTE 的 `V=0` 时，其他字段是 Don't-care。
 
-规范对 `V:0→1` 存在特殊的最终可见性保证，可以在某些情况下避免额外执行 MPT 同步指令。
+对于已经对某 Hart 可见的 `V:0→1` 写入，规范给出有界的最终可见性保证。若省略同步，紧接着的访问仍可能暂时 fault。需要同步完成后立即交接的固件应显式建立所需的可见性。
 
 但这不表示任意修改 MPTE 都不需要 Fence。
 
@@ -1361,7 +1340,7 @@ Physical Page -> Access Permissions
 
 ## Chapter 05 — Staff Engineer 自测题
 
-1. 地址拆分： 对物理地址 `0x90023128`，独立计算 Smmpt43 三级 Index、Leaf Slot 和 MPTE 物理地址。解释为何 Range Offset 是 16 bit。
+1. 地址拆分： 对物理地址 `0xC0023128`，独立计算 Smmpt43 三级 Index、Leaf Slot 和 MPTE 物理地址。解释为何 Range Offset 是 16 bit。
 2. 权限压缩： 为什么 Smmpt43 采用 16 组 3-bit XWR，而不是传统的每个 MPTE 对应一个 4 KiB Page？从 Table Memory、Page Walk 和更新灵活性三个角度分析。
 3. MPTE 解码： 一个 Level 0 MPTE 的值为 `0x60003`。请完整解码 V、L、N 和 16 个 XWR Tuple，并说明 `PA[15:12]=4` 时会发生什么。
 4. Leaf Split： 一段 1 GiB Read-only Memory 当前由 Level 2 Leaf 表示。现在希望其中一个 4 KiB Page 变成 Read-write。设计完整的 MPT 拆分方案与安全更新流程。
@@ -1396,75 +1375,25 @@ Physical Page -> Access Permissions
 3. 理解 MMU、MPT、PMP/PMA 的协作。
 4. 理解不同 Domain 为什么能对相同物理地址拥有不同权限。
 5. 准确区分 Page Fault 和 Access Fault。
-6. 从 `scause`、`stval`、`sepc` 等寄存器定位问题。
+6. 从 M-mode trap 的 `mcause`、`mtval`、`mepc` 和故障时的域上下文定位问题。
 7. 理解 MPT Cache 的作用及其安全风险。
 8. 根据真实固件问题设计完整的 Debug 流程。
 
-## 6.2 实际场景：Linux 试图读取 OP-TEE 的 Secure DDR
+## 6.2 实际场景：同一条 load，两个域的权限结果
 
-假设现在有一颗 RISC-V SoC：
+沿用 Part I 的物理内存分区。RDSM 私有区是 `[0x80000000, 0x80200000)`，OP-TEE 私有区是 `[0xC0000000, 0xC8000000)`，两域共享区是 `[0xC8000000, 0xC9000000)`。这里只在测试镜像中为 `0xC0023000` 准备占位数据。在每个受控 S-mode 测试上下文中，可用自己的 Sv39 页表把 VA 页 `0x40003000` 指向该 SPA 页。
 
-```
-Physical DDR Layout
+```c
+#include <stdint.h>
 
-0x80000000
-    |
-    +-- M-mode Firmware
-    |
-    +-- MPT Tables
-    |
-    +-- Linux Memory
-    |
-    +-- Shared Memory
-    |
-0x90000000
-    |
-    +-- OP-TEE Private DDR
-    |
-0xA0000000
+uint64_t read_test_word(void)
+{
+    const volatile uint64_t *word = (const volatile uint64_t *)0x40003128UL;
+    return *word;
+}
 ```
 
-我们希望实现：
-
-```
-Linux Domain:
-    Linux Memory       RWX
-    Shared Memory      RW
-    OP-TEE Private     NO ACCESS
-
-OP-TEE Domain:
-    Linux Memory       Platform-defined
-    Shared Memory      RW
-    OP-TEE Private     RWX
-```
-
-这里的 Linux Memory / Secure Memory 等权限是一套示例安全策略，真实平台仍需进一步细化权限。
-
-现在，Linux 通过自己的 Page Table 建立了一个映射：
-
-```
-Linux VA: 0x40003128
-       |
-       | Sv39 Translation
-       v
-Physical: 0x90023128
-```
-
-请注意，这个 PA 位于 OP-TEE Private DDR 内部。
-
-Linux 中执行：
-
-```cpp
-volatile uint64_t *ptr = (volatile uint64_t *)0x40003128;
-
-uint64_t value = *ptr;
-```
-
-问题是：
-
-Linux 已经完成虚拟地址映射，为什么仍然无法读到 OP-TEE 的内存？
-
-我们从指令级开始分析。
+`volatile` 表达这里需要实际读取测试地址。观察指令和 trap 时使用 §6.11 的固定汇编探针，把 PC 对应到唯一一条 `ld`。
 
 ## 6.3 Step 1：CPU 执行 `ld` 指令
 
@@ -1523,7 +1452,7 @@ satp.MODE = Sv39
 VA Page: 0x40003000
          |
          v
-PA Page: 0x90023000
+PA Page: 0xC0023000
 ```
 
 Page Offset：
@@ -1535,7 +1464,7 @@ Page Offset：
 于是得到：
 
 ```
-Final PA = 0x90023128
+Final PA = 0xC0023128
 ```
 
 MMU 的主要任务是：
@@ -1582,22 +1511,22 @@ mmpt.MODE = Smmpt43
 
 mmpt.SDID = 1
 
-mmpt.PPN  = 0x81000
+mmpt.PPN  = 0x80010
 ```
 
 所以：
 
 ```
-MPT Root PA = 0x81000000
+MPT Root PA = 0x80010000
 ```
 
 根据 Chapter 05 的地址计算，查找：
 
 ```
-PA = 0x90023128
+PA = 0xC0023128
 
 Root Index = 0
-Level 1    = 72
+Level 1    = 96
 Level 0    = 2
 Leaf Slot  = 3
 ```
@@ -1655,13 +1584,13 @@ mmpt.MODE = Smmpt43
 
 mmpt.SDID = 2
 
-mmpt.PPN  = 0x82000
+mmpt.PPN  = 0x80020
 ```
 
 也就是：
 
 ```
-MPT Root PA = 0x82000000
+MPT Root PA = 0x80020000
 ```
 
 注意，它与 Linux 使用的是不同的 Root MPT。
@@ -1669,7 +1598,7 @@ MPT Root PA = 0x82000000
 即使最终访问完全相同的物理地址：
 
 ```
-PA = 0x90023128
+PA = 0xC0023128
 ```
 
 硬件仍然会查找 OP-TEE Domain 的 MPT。
@@ -1702,43 +1631,27 @@ Result:               ALLOW
 
 当然，OP-TEE 自身仍然需要完成虚拟地址映射，并满足 PMP/PMA 等其他必要条件。
 
-### 两个 Domain 的本质区别
+### 同一 SPA 的两个查询结果
 
-![](img/domain_difference.png)
-
-请注意一个非常重要的事实：
-
-物理内存并没有因为 Domain Switching 而发生搬移，也没有被 MPT 转换到另一个地址。
-
-发生变化的是访问权限判断所使用的上下文。
-
-这正是 SMMPT 用于实现多 Supervisor Domain 隔离的核心机制。
+| 参数 | Linux | OP-TEE |
+| --- | --- | --- |
+| 根表 PA | `0x80010000` | `0x80020000` |
+| 目标 SPA | `0xC0023128` | `0xC0023128` |
+| L0 MPTE 地址 | `0x80012010` | `0x80022010` |
+| MPTE 和所选 XWR | `0x3`，`000` | `0x60003`，`011` |
+| MPT 对 load 的判定 | 拒绝 | 允许 |
 
 ## 6.7 CPU 完整的 Memory Access Path
 
-现在把整个流程串起来。
-
-一条 Linux Load 的逻辑权限判定过程:
-![一条 Linux Load 的逻辑权限判定过程](img/load_procedure.png)
-
-> 教学用逻辑检查图，并非要求所有 CPU 微架构必须按图中串行顺序执行。实际实现可能缓存、合并或并行完成部分检查。
-
-最重要的关系可以表达为：
-![](img/address_access_check.png)
-
-这里是概念模型，而不是规范中的原始布尔表达式。特定访问还可能涉及虚拟化、设备与其他架构检查。
-
-对于 Linux：
-
-```
-MMU:       PASS
-MPT:       FAIL
-PMP/PMA:   Assume PASS
-
-Final:     FAIL
+```text
+ld → VA 0x40003128
+      ├─ Sv39 查 PTE 时产生隐式物理读，必要时还有 A/D 写回
+      │   └─ 该笔物理访问接受适用的 MPT、PMP、PMA 检查
+      └─ 成功翻译后，数据访问使用 SPA 0xC0023128
+          └─ 这笔物理访问也接受适用的 MPT、PMP、PMA 检查
 ```
 
-因此即使 Linux 修改自己的 PTE，也不能改变 MPT 的拒绝结果。
+每次执行 MPT 查询时，读取 MPTE 还会产生隐式 M-mode 访问。两种 walker 的区别在 §5.12 和 §6.13 中展开。图示表达访问之间的依赖，实际处理器可以并行或缓存部分检查。
 
 ## 6.8 MPT Permission Lookup 的规范算法
 
@@ -1830,7 +1743,7 @@ V = 0
 例如：
 
 ```
-MPT Root PA = 0x81000000
+MPT Root PA = 0x80010000
 ```
 
 但该地址对隐式 M-mode Walk 不可访问。
@@ -1839,150 +1752,210 @@ MPT Root PA = 0x81000000
 
 规范将 MPT 查表中的 PMP/PMA 违规同样定义为对原始访问类型的 Access Fault。
 
-## 6.9 用 C 实现简化的 Smmpt43 Software Walker
+## 6.9 C 实战：带诊断的 Smmpt43 walker
 
-下面的实现不是驱动代码，而是为了帮助理解规范算法的软件模型。
+硬件 walker 位于处理器或模拟器里。下面的 C 查询器输入已经解析好的 SPA 和所需权限，读回调对应一次 64-bit MPTE 读取并可返回失败。模型只查所给地址的权限，查询者负责选择根表、拆分跨页访问和提供正确的访问类型。它可以用来核对固件产生的表和实验 trace，不包含 TLB、并发、真实 PMP/PMA 或异常路由。
 
-我们先定义：
+```c
+/* file: mpt43_walk.c */
+#include "mpt43_build.h"
+#include <assert.h>
+#include <inttypes.h>
+#include <stdio.h>
 
-```cpp
-enum mpt_access {
-    MPT_READ  = 1,
-    MPT_WRITE = 2,
-    MPT_EXEC  = 4
+enum walk_rc {
+    WALK_OK, WALK_DENIED, WALK_BAD_INPUT, WALK_READ_FAILED, WALK_BAD_MPTE,
 };
-```
 
-再定义一个抽象的物理内存读取接口：
+struct walk_step {
+    unsigned level;
+    uint64_t entry_pa;
+    uint64_t raw;
+    bool read_ok;
+};
 
-```
-uint64_t read_physical_u64(uint64_t pa);
-```
+struct walk_trace {
+    struct walk_step step[3];
+    unsigned count;
+    int tuple; /* -1 = no ordinary leaf tuple, including NAPOT */
+    unsigned xwr;
+};
 
-这个接口假设已经能正确读取 MPT 内存。真实硬件中的 MPT Walk 由硬件执行，并受 PMA/PMP 约束。
+typedef bool (*read_mpte_fn)(void *cookie, uint64_t pa, uint64_t *raw);
 
-核心查询代码：
-
-```cpp
-#include <stdint.h>
-#include <stdbool.h>
-
-#define MPTE_V  (1ULL << 0)
-#define MPTE_L  (1ULL << 1)
-#define MPTE_N  (1ULL << 2)
-
-#define MPT_PPN_MASK ((1ULL << 44) - 1)
-
-bool smmpt43_check(uint64_t root_pa,
-                   uint64_t pa,
-                   enum mpt_access access)
+static enum walk_rc mpt43_walk(uint64_t root_pa, uint64_t spa, unsigned need,
+                               read_mpte_fn read_mpte, void *cookie,
+                               struct walk_trace *trace)
 {
-    if (pa >> 43)
-        return false;
-
-    unsigned pn[3] = {
-        (pa >> 16) & 0x1ff,
-        (pa >> 25) & 0x1ff,
-        (pa >> 34) & 0x1ff
-    };
+    *trace = (struct walk_trace){ .tuple = -1 };
+    if ((spa >> 43) || (root_pa >> 56) || root_pa % MPT_PAGE_SIZE ||
+        need == 0 || (need & ~7u))
+        return WALK_BAD_INPUT;
 
     uint64_t table_pa = root_pa;
+    for (int level = 2; level >= 0; --level) {
+        struct walk_step *step = &trace->step[trace->count++];
+        step->level = level;
+        step->entry_pa = table_pa + 8u * mpt43_pn(spa, level);
+        step->read_ok = read_mpte(cookie, step->entry_pa, &step->raw);
+        if (!step->read_ok)
+            return WALK_READ_FAILED;
 
-    for (int level = 2; level >= 0; level--) {
-        uint64_t entry_pa =
-            table_pa + pn[level] * 8;
+        uint64_t raw = step->raw;
+        if (!(raw & MPTE_V))
+            return WALK_BAD_MPTE; /* Remaining fields are ignored for V=0. */
 
-        uint64_t mpte =
-            read_physical_u64(entry_pa);
-
-        if (!(mpte & MPTE_V))
-            return false;
-
-        bool leaf = (mpte & MPTE_L) != 0;
-        bool napot = (mpte & MPTE_N) != 0;
-
-        if (!leaf) {
-            /* Non-leaf: reserved bits must be zero. */
-            if ((mpte & (0xffULL << 2)) ||
-                (mpte >> 54))
-                return false;
-
-            if (level == 0)
-                return false;
-
-            uint64_t ppn =
-                (mpte >> 10) & MPT_PPN_MASK;
-
-            table_pa = ppn << 12;
+        if (!(raw & MPTE_L)) {
+            if (level == 0 || (raw & ~MPTE_NONLEAF_MASK))
+                return WALK_BAD_MPTE;
+            table_pa = mpt_child_pa(raw);
             continue;
         }
 
-        /* Simplified model: non-NAPOT leaf only. */
-        if (napot)
-            return false;
+        if (raw & MPTE_N) {
+            unsigned g = (raw >> 12) & 0xfu;
+            if ((raw & ~MPTE_NAPOT_MASK) || g != 4)
+                return WALK_BAD_MPTE;
+            trace->xwr = (raw >> 8) & 7u;
+        } else {
+            if (raw & ~MPTE_LEAF_MASK)
+                return WALK_BAD_MPTE;
+            trace->tuple = mpt43_pi(spa, level);
+            trace->xwr = (raw >> (8 + 3 * trace->tuple)) & 7u;
+        }
+        if (!mpt_xwr_valid(trace->xwr))
+            return WALK_BAD_MPTE;
 
-        if ((mpte & (0x1fULL << 3)) ||
-            (mpte >> 56))
-            return false;
-
-        unsigned pi;
-
-        if (level == 0)
-            pi = (pa >> 12) & 0xf;
-        else
-            pi = (pn[level - 1] >> 5) & 0xf;
-
-        unsigned xwr =
-            (mpte >> (8 + 3 * pi)) & 0x7;
-
-        if (xwr == 2 || xwr == 6)
-            return false;
-
-        return (xwr & access) == access;
+        return (trace->xwr & need) == need ? WALK_OK : WALK_DENIED;
     }
+    return WALK_BAD_MPTE;
+}
 
-    return false;
+struct reader {
+    const struct mpt_image *image;
+    bool fail_read;
+    uint64_t fail_at;
+};
+
+static bool read_fixture(void *cookie, uint64_t entry_pa, uint64_t *raw)
+{
+    const struct reader *reader = cookie;
+    const struct mpt_image *image = reader->image;
+    if (entry_pa < image->base || entry_pa % 8 ||
+        (reader->fail_read && entry_pa == reader->fail_at))
+        return false;
+
+    uint64_t offset = entry_pa - image->base;
+    uint64_t page = offset / MPT_PAGE_SIZE;
+    if (page >= image->used)
+        return false;
+    *raw = image->page[page][(offset % MPT_PAGE_SIZE) / 8];
+    return true;
+}
+
+static void check(const char *label, struct reader *reader, uint64_t spa,
+                  unsigned need, enum walk_rc expected, unsigned depth,
+                  int tuple)
+{
+    static const char *const names[] = {
+        "allow", "deny", "bad input", "MPTE read failed", "invalid MPTE",
+    };
+    struct walk_trace trace;
+    enum walk_rc actual = mpt43_walk(reader->image->base, spa, need,
+                                     read_fixture, reader, &trace);
+    printf("%s: %s, depth=%u, tuple=%d, xwr=%u\n",
+           label, names[actual], trace.count, trace.tuple, trace.xwr);
+    for (unsigned i = 0; i < trace.count; ++i) {
+        const struct walk_step *step = &trace.step[i];
+        printf("  L%u MPTE_PA=%#" PRIx64 " raw=%#" PRIx64 " read=%s\n",
+               step->level, step->entry_pa, step->raw,
+               step->read_ok ? "ok" : "failed");
+    }
+    assert(actual == expected && trace.count == depth && trace.tuple == tuple);
+}
+
+int main(void)
+{
+    static struct mpt_image normal, tee;
+    const uint64_t spa = UINT64_C(0xc0023128);
+    const uint64_t data_page = spa & ~UINT64_C(0xfff);
+    struct reader linux_reader = { .image = &normal };
+    struct reader tee_reader = { .image = &tee };
+    uint64_t csr;
+
+    assert(mmpt_pack(MMPT_SMMPT43, 1, 2, 0x80010000, &csr));
+    assert(csr == UINT64_C(0x1010000000080010));
+    assert(mmpt_pack(MMPT_SMMPT43, 2, 2, 0x80020000, &csr));
+    assert(csr == UINT64_C(0x1020000000080020));
+    assert(mmpt_pack(MMPT_SMMPT43, 0, 0, 0x80010000, &csr));
+    assert(!mmpt_pack(MMPT_SMMPT43, 1, 0, 0x80010000, &csr));
+    assert(!mmpt_pack(MMPT_SMMPT64, 0, 0, 0x80011000, &csr));
+    assert(!mmpt_pack(MMPT_BARE, 0, 0, 0x80010000, &csr));
+    assert(!mmpt_pack(4, 0, 0, 0, &csr));
+    assert(!mmpt_pack(MMPT_SMMPT43, 0, 0, UINT64_C(1) << 56, &csr));
+
+    assert(mpt_image_init(&normal, 0x80010000));
+    assert(mpt_image_init(&tee, 0x80020000));
+    assert(mpt43_set_4k(&normal, data_page, 0));
+    assert(mpt43_set_4k(&tee, data_page, MPT_R | MPT_W));
+    assert(!mpt43_set_4k(&tee, data_page, MPT_W));
+    assert(!mpt43_set_4k(&tee, spa, MPT_R));
+    assert(normal.page[2][2] == 3 && tee.page[2][2] == 0x60003);
+
+    check("Linux data load", &linux_reader, spa, MPT_R, WALK_DENIED, 3, 3);
+    check("TEE data load", &tee_reader, spa, MPT_R, WALK_OK, 3, 3);
+    check("TEE neighbor", &tee_reader, spa + 4096, MPT_R, WALK_DENIED, 3, 4);
+    check("SPA out of range", &tee_reader, UINT64_C(1) << 43,
+          MPT_R, WALK_BAD_INPUT, 0, -1);
+
+    /* A bad tuple only affects an access that selects it. */
+    tee.page[2][2] |= UINT64_C(2) << (8 + 3 * 4);
+    check("unused reserved tuple", &tee_reader, spa, MPT_R, WALK_OK, 3, 3);
+    check("selected reserved tuple", &tee_reader, spa + 4096,
+          MPT_R, WALK_BAD_MPTE, 3, 4);
+    assert(mpt43_set_4k(&tee, data_page + 4096, MPT_X));
+    check("execute-only load", &tee_reader, spa + 4096,
+          MPT_R, WALK_DENIED, 3, 4);
+    check("execute-only fetch", &tee_reader, spa + 4096,
+          MPT_X, WALK_OK, 3, 4);
+
+    tee_reader.fail_read = true;
+    tee_reader.fail_at = 0x80021300;
+    check("L1 physical read failure", &tee_reader, spa,
+          MPT_R, WALK_READ_FAILED, 2, -1);
+    tee_reader.fail_read = false;
+
+    tee.page[2][2] = mpt_branch(0x80023000);
+    check("branch at L0", &tee_reader, spa, MPT_R, WALK_BAD_MPTE, 3, -1);
+    tee.page[2][2] = UINT64_C(1) << 63; /* V=0: ignore remaining fields. */
+    check("invalid L0", &tee_reader, spa, MPT_R, WALK_BAD_MPTE, 3, -1);
+
+    /* Change the offline image to exercise the NAPOT decoder. */
+    for (unsigned i = 0; i < 32; ++i)
+        tee.page[2][i] = UINT64_C(0x4307); /* V/L/N=1, G=4, XWR=011 */
+    check("NAPOT load", &tee_reader, spa, MPT_R, WALK_OK, 3, -1);
+    for (unsigned i = 0; i < 32; ++i)
+        tee.page[2][i] = UINT64_C(0x5307); /* G=5 is reserved. */
+    check("reserved NAPOT G", &tee_reader, spa, MPT_R, WALK_BAD_MPTE, 3, -1);
+
+    tee.page[1][0x60] = MPTE_V | MPTE_L | (UINT64_C(1) << 8);
+    check("early L1 leaf", &tee_reader, spa, MPT_R, WALK_OK, 2, 0);
+    check("next L1 tuple", &tee_reader, spa + 0x200000,
+          MPT_R, WALK_DENIED, 2, 1);
+    puts("Smmpt43 software checks passed");
+    return 0;
 }
 ```
 
-这段代码有意只实现核心的 Non-NAPOT 查询路径。
+`WALK_READ_FAILED` 表示读取 MPTE 失败，和成功取到 MPTE 但它无效或拒绝访问有区别。硬件通常将这些查表失败报告为**原始指令对应的 access fault**，因此这些软件诊断类别比异常号细。NAPOT 路径只解码本次取得的 MPTE，建表方仍负责整个 NAPOT 组的一致性。最后两组测试说明，一个普通叶的选组公式可以统一写作 `(spa >> (12 + 9 * level)) & 0xf`，即便查到 Level 1 就终止也是如此。 [MPT 规范查询步骤](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/smmpt.html)
 
-完整规范实现还需要：
+### 6.9.1 对照 QEMU 的开源 walker
 
-- NAPOT 处理及 G 编码验证。
-- 特定扩展访问类型规则。
-- 真实 PMA/PMP 检查。
-- MPT 访问异常的原始访问类型归属。
-- 不同 MODE 的层数与索引结构。
-- Hardware MPT Cache Synchronization。
+QEMU 实验补丁 v9 的 `target/riscv/riscv_smmpt.c` 里，从 `smmpt_check_access()` 跟到 `smmpt_lookup()`。先读 mode、取根 PPN，再读 `mpt_get_pn()`、`mpt_get_pi()` 和 `mpt_check_xwr()`。读取 MPTE 时，它以 `PRV_M` 检查 PMP，并根据模拟的 `mstatus.MBE` 选择字节序。与课堂的 `read_fixture()` 对照，这些正是该回调抽象掉的访问条件。 [QEMU Smsd v9，walker 与 MMU 补丁](https://lore-kernel.gnuweeb.org/qemu-devel/c8c30db95743518056af570e386d92f644b2f050.1797007500.git.zhiwei_liu%40linux.alibaba.com/T/)
 
-### 为什么代码中 `level > 0` 时使用另一种 `pi`？
+切到补丁第 3/9 的 `target/riscv/tcg/cpu_helper.c`，查同一个入口在三处如何使用。最终数据或取指访问从 `riscv_cpu_tlb_fill()` 经过 `get_physical_address_mpt()`；页表读取传入 `pte_addr, MMU_DATA_LOAD, PRV_S`；硬件 A/D 写回对同一个 `pte_addr` 改用 `MMU_DATA_STORE`。然后跟踪 `TRANSLATE_MPT_FAIL` 如何进入 `is_physical_access_fault()`，理解为什么隐式读失败会以外层指令的访问类型报告，而不会变成普通的缺页。 [QEMU Smsd v9，MMU 接入](https://lore-kernel.gnuweeb.org/qemu-devel/c8c30db95743518056af570e386d92f644b2f050.1797007500.git.zhiwei_liu%40linux.alibaba.com/T/)
 
-这是理解 SMMPT 的关键。
-
-在 Level 0：
-
-```bash
-pi = (pa >> 12) & 0xf;
-```
-
-表示使用 Range Offset 高 4 bit。
-
-但是如果在 Level 1 就找到了 Leaf，当前 MPTE 的 16 组权限需要区分下一级地址范围。
-
-所以：
-
-```bash
-pi = (pn[0] >> 5) & 0xf;
-```
-
-即使用 `pn[0]` 的高 4 bit。
-
-如果在 Level 2 找到 Leaf，则使用 `pn[1]` 的高 4 bit。
-
-这能够保证同一个 Leaf MPTE 在不同层级采用不同的权限覆盖粒度。
-
-这段逻辑与规范定义的 `NUMPGINRANGE=4` 完全对应。
+该补丁声明基于规范提交 `425006ea`，本篇使用之后的 `bd7d394`。代码阅读时以本篇基线核对边界，例如相邻组含保留 XWR 时，看 walker 验证的是当前选中组还是整个条目。
 
 ## 6.10 Page Fault 和 Access Fault 如何区分？
 
@@ -2011,93 +1984,101 @@ ld t1, 0(t0)
 
 还要考虑一个重要情况：如果页表检查、MPT 检查或其他硬件条件存在多个故障，实际异常选择需要遵守适用的 RISC-V 架构规则，不能仅凭前面的逻辑流程图推断固定的流水线先后关系。
 
-## 6.11 从 Trap Handler 角度定位 MPT Fault
+## 6.11 汇编实战：记录一条访问的 M-mode trap
 
-假设 Linux S-mode 的 Load 触发 Access Fault，且该异常被委托给 S-mode。
+SDAP 要求 Hart 的 MPT 访问违规报告到 M-mode 的 RDSM。调试这类违规时从 M-mode 的首次陷入点采集 `mcause/mepc/mtval`。普通页错误或其他访问故障可能依照委托策略进入 S-mode，此时再读 `scause/sepc/stval`。如果 Linux 看到 `scause=5`，先确认是直接收到，还是固件按平台策略重定向或报告，异常号 5 本身只表示 load access fault。 [SDAP 违规报告](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/intro.html) · [RISC-V 特权异常与委托](https://docs.riscv.org/reference/isa/priv/machine.html)
 
-CPU 可能进入：
+以下两个函数分别提供固定的 S-mode 测试指令与可信 M-mode 快照。使用保留给测试的占位页。S-mode 参数 `a0` 是 VA，M-mode `lab_capture_mtrap` 的参数 `a0` 是固件已验证的私有记录缓冲区。后者由支持 Smsd 的 Hart 上的既有 trap 入口在保存 GPR 后调用，在改动 CSR 或出现嵌套 trap 前执行。`t0` 是 RV64 ABI 的 caller-saved 寄存器。
 
-```bash
-Linux S-mode
-     |
-     | ld
-     v
-Load Access Fault
-     |
-     v
-stvec
-     |
-     v
-Linux Trap Entry
+```asm
+# file: mpt_trap_rv64.S
+    .text
+    .balign 4
+    .globl lab_s_load64
+    .type lab_s_load64, @function
+lab_s_load64:
+    .option push
+    .option norvc
+    ld a0, 0(a0)
+    .option pop
+    ret
+    .size lab_s_load64, . - lab_s_load64
+
+    .balign 4
+    .globl lab_capture_mtrap
+    .type lab_capture_mtrap, @function
+lab_capture_mtrap:
+    csrr t0, mcause
+    sd   t0, 0(a0)
+    csrr t0, mepc
+    sd   t0, 8(a0)
+    csrr t0, mtval
+    sd   t0, 16(a0)
+    csrr t0, mstatus
+    sd   t0, 24(a0)
+    csrr t0, 0x382
+    sd   t0, 32(a0)
+    csrr t0, satp
+    sd   t0, 40(a0)
+    csrr t0, mhartid
+    sd   t0, 48(a0)
+    ret
+    .size lab_capture_mtrap, . - lab_capture_mtrap
 ```
 
-主要观察的 CSR：
+```c
+/* file: mpt_trap_layout.h */
+#ifndef MPT_TRAP_LAYOUT_H
+#define MPT_TRAP_LAYOUT_H
 
-```
-scause
-sepc
-stval
-sstatus
-```
+#include <stddef.h>
+#include <stdint.h>
 
-### `scause`
+struct mpt_trap_record {
+    uint64_t cause;
+    uint64_t epc;
+    uint64_t tval;
+    uint64_t status;
+    uint64_t mmpt;
+    uint64_t satp;
+    uint64_t hartid;
+};
 
-例如：
+_Static_assert(offsetof(struct mpt_trap_record, mmpt) == 32, "assembly ABI");
+_Static_assert(offsetof(struct mpt_trap_record, hartid) == 48, "assembly ABI");
+_Static_assert(sizeof(struct mpt_trap_record) == 56, "assembly ABI");
 
-```
-scause = 5
-```
+uint64_t lab_s_load64(uint64_t va);
+void lab_capture_mtrap(struct mpt_trap_record *out);
 
-表示 Load Access Fault。
-
-它只给出异常类别，并没有明确指出是 MPT、PMP 还是 PMA 拒绝访问。
-
-### `sepc`
-
-指向产生异常的指令。
-
-例如：
-
-```
-sepc = 0x80212340
+#endif
 ```
 
-反汇编可能看到：
+`mepc` 应指向 `lab_s_load64` 的 `ld`。在常见的分页场景，访存地址类 `mtval` 若为非零，记录的是故障 VA 或相关访存部分的 VA。查 MPT 需要独立取得对应 SPA 或页表页物理地址。实际固件优先使用早期 trap frame 的 `mepc`、`mstatus`、cause 和 tval，在切域前采集 `mmpt`、`satp`。该汇编用来说明字段采样顺序和记录布局，异常处理、探针恢复及用户日志过滤由既有 RDSM 路径负责。若做受控恢复，应匹配测试指令地址、域和预期 cause 后跳到明确的恢复标签，避免对普通异常一律加 4。
 
-```bash
-80212340: ld a5, 0(a0)
-```
+### 6.11.1 对照 OpenSBI 与 OP-TEE 的异常入口
 
-从这里可以进一步分析 Load 使用的地址。
+| 工程 | 入口与源码 | 阅读重点 |
+| --- | --- | --- |
+| OpenSBI | `firmware/fw_base.S` 的 trap 入口，`lib/sbi/sbi_trap.c` 的 `sbi_trap_handler()` | 查找 `struct sbi_trap_context`、`CAUSE_LOAD_ACCESS` 和 `sbi_trap_redirect()`。在默认转发或固件模拟前，平台的 RDSM 需要保留现场并按策略处理确认的 MPT 违规 |
+| OP-TEE | `core/arch/riscv/kernel/thread_rv.S` → `core/arch/riscv/kernel/abort.c` 的 `abort_handler()` | 跟踪 OP-TEE 收到的 S-mode/TA 异常及其保存的地址。硬件先报告给 M-mode 的 MPT 违规应从固件日志取得 |
+| QEMU v9 | `tests/tcg/riscv64/test-smsd-mmu.S` 和 `smmpt-common.S` | 分别定位改 PTE、改页表页权限及改数据页权限的测试，观察每组只改变哪一层 |
 
-### `stval`
+[OpenSBI trap 入口](https://github.com/riscv-software-src/opensbi/blob/master/firmware/fw_base.S) · [OpenSBI trap 分发](https://github.com/riscv-software-src/opensbi/blob/master/lib/sbi/sbi_trap.c) · [OP-TEE RISC-V trap 汇编](https://github.com/OP-TEE/optee_os/blob/master/core/arch/riscv/kernel/thread_rv.S) · [QEMU v9 MMU 测试补丁](https://lore-kernel.gnuweeb.org/qemu-devel/c8c30db95743518056af570e386d92f644b2f050.1797007500.git.zhiwei_liu%40linux.alibaba.com/T/)
 
-如果实现为此次访问提供故障地址，通常需要从其与原始 VA 的关系来解读。
+### 6.11.2 在支持 Smsd 的目标上做单变量验收
 
-例如：
+准备 Sv39 的 4 KiB 映射，把 VA 页 `0x40003000` 指向占位数据页 `0xC0023000`。对位于同一页的 `ld` 地址 `0x40003128`，Sv39 索引 `VPN[2:0]` 为 `1,0,3`。举例使用 S-mode 只读叶 PTE `0x30008C43`，即 `(0xC0023 << 10) | V | R | A`，并让代码、栈、三级页表本身可访问。测试之间采用适用的 fence，并保留正例以确认探针、映射及 trap 设施能工作。
 
-```bash
-stval = 0x40003128
-```
+| 测试 | 只改动的条件 | 预期 |
+| --- | --- | --- |
+| 正例 | 全部放行 | `ld` 返回写入的占位数据 |
+| 虚拟页故障 | 清除叶 PTE 的 V | Load page fault，cause 13，接收侧按委托策略 |
+| 目标页被拒绝 | 目标 SPA 的 MPT XWR 置零，PTE、PMP 继续放行 | M-mode load access fault，cause 5 |
+| 隐式读取被拒绝 | 恢复目标页授权，撤销一张有效的地址转换页表的 MPT R | M-mode load access fault，cause 5。失败对象是 walker 读的页表页 |
+| PMP 对照 | 恢复 MPT，PMP 拒绝同一个目标 PA | 同样可见 load access fault 5，归因靠受控配置和 trace |
 
-但不能无条件假定 `stval` 一定非零或一定包含 MPT 查询使用的物理地址。
-
-对于 MMU 已开启的访存，Trap Handler 还应当结合 `satp`、相关 PTE 和平台诊断信息，恢复对应的 PA。
-
-### `sstatus`
-
-主要帮助确认异常发生前的特权状态，以及 Trap Entry 相关状态。
-
-如果异常没有委托给 S-mode，而是进入 M-mode，则需要分析：
-
-```bash
-mcause
-mepc
-mtval
-mstatus
-```
-
-以及 `medeleg` 配置。
+每次采查表前先确认实际执行的 Hart 及活动域。需要测 A/D 写回时，额外确认平台实现硬件 A/D 更新，再对照“页表可读但不可写”与“页表 RW”两组。若实现配置为 A/D 缺位触发 page fault，应以该路径的异常行为为准。 [RISC-V 页表 A/D 行为](https://docs.riscv.org/reference/isa/priv/supervisor.html)
 
 ## 6.12 真实项目中如何定位一次 SMMPT Access Fault？
 
@@ -2398,8 +2379,8 @@ Access Fault
 
 这一章的测试会更加接近真实芯片 Bring-up 和 Firmware Debug。
 
-1. 完整访存分析： Linux 使用 Sv39，将 VA `0x40003128` 映射到 PA `0x90023128`，对应 PTE 具有 Read 权限，但 MPT 配置为 `XWR=000`。请从 `ld` 指令开始完整解释权限检查与异常处理过程。
-2. 异常根因区分： Linux 收到 `scause=5`。请设计一套调试流程，分别定位 MPT Permission Fault、PMP Fault、PMA Fault 和 MPT Walk 失败。
+1. 完整访存分析： Linux 使用 Sv39，将 VA `0x40003128` 映射到 PA `0xC0023128`，对应 PTE 具有 Read 权限，但 MPT 配置为 `XWR=000`。请从 `ld` 指令开始完整解释权限检查与异常处理过程。
+2. 异常根因区分： RDSM 捕获 `mcause=5`。请设计一套调试流程，分别定位 MPT Permission Fault、PMP Fault、PMA Fault 和 MPT Walk 失败。
 3. Domain 隔离验证： 相同 PA 在 Linux Domain 中不可读、在 OP-TEE Domain 中可读。请设计最小化测试证明这一点，并说明如何确认测试没有被虚拟地址映射问题干扰。
 4. 隐式访存： 如果一个 Domain 的 MPT 拒绝访问它自身的 Page Table Memory，会发生什么？请讨论 S-stage 和虚拟化地址转换相关的场景。
 5. MXR 安全性： Linux 将 `MXR=1`，并映射了一个 Execute-only 页面，但 MPT 同样配置为 Execute-only。Linux 是否可以读取该页面？说明 MMU 和 MPT 的权限检查如何共同决定结果。
@@ -2423,11 +2404,46 @@ Access Fault
 
 接下来建议使用下面的交互式练习，把三个章节串联起来。
 
-## 综合实验：亲自执行一次简化的 MPT Walk
+## 综合实验：编译并执行前三章的代码
 
-> 待补充 ->
-> 
-建议重点比较三个情景：Linux 访问 Page 3、OP-TEE 访问 Page 3，以及 OP-TEE 访问 Page 4。观察为什么同一个物理地址会因为 Domain Context 不同而得到不同结果，以及为什么一个 Leaf MPTE 可以给相邻的 4 KiB 页面分配不同权限。
+从仓库根目录运行。脚本按代码块首行的文件名提取示例。宿主机可以执行 C 编码器、建表器和带 trace 的 walker。RISC-V 工具链用于验证两段汇编、记录布局和固件侧探测函数的编译结果。若设置了 `OPENSBI_SRC`，脚本也会用该源码树的头文件编译 OpenSBI 接入示例。
+
+```sh
+lab_dir=$(mktemp -d)
+python3 - "$lab_dir" <<'PYTHON'
+from pathlib import Path
+import re
+import sys
+
+lesson = Path("riscv_tee_arch/smmpt/2_smmpt_core_hardware_mechnism.md")
+for block in re.findall(r"```(?:c|asm)\n(.*?)\n```", lesson.read_text(), re.S):
+    name = re.match(r"(?:/\*|#) file: ([\w.]+)", block)
+    if name:
+        (Path(sys.argv[1]) / name[1]).write_text(block + "\n")
+PYTHON
+
+cc -std=c11 -Wall -Wextra -Werror -O2 "$lab_dir/mpt43_walk.c" -o "$lab_dir/mpt43_walk"
+"$lab_dir/mpt43_walk"
+
+riscv64-unknown-elf-gcc -march=rv64imac_zicsr -mabi=lp64 -O2 -ffreestanding \
+    -Wall -Wextra -Werror -c "$lab_dir/mmpt_probe.c" -o "$lab_dir/mmpt_probe.o"
+riscv64-unknown-elf-gcc -march=rv64imac_zicsr -mabi=lp64 -c \
+    "$lab_dir/mmpt_rv64.S" -o "$lab_dir/mmpt_rv64.o"
+riscv64-unknown-elf-gcc -march=rv64imac_zicsr -mabi=lp64 -c \
+    "$lab_dir/mpt_trap_rv64.S" -o "$lab_dir/mpt_trap_rv64.o"
+riscv64-unknown-elf-gcc -march=rv64imac_zicsr -mabi=lp64 -std=c11 -ffreestanding \
+    -Wall -Wextra -Werror -x c -c "$lab_dir/mpt_trap_layout.h" -o "$lab_dir/mpt_trap_layout.o"
+if [ -n "${OPENSBI_SRC:-}" ]; then
+    riscv64-unknown-elf-gcc -march=rv64imac_zicsr -mabi=lp64 -std=gnu11 -O2 \
+        -ffreestanding -Wall -Wextra -Werror -I"$OPENSBI_SRC/include" \
+        -c "$lab_dir/opensbi_smsd_preflight.c" -o "$lab_dir/opensbi_smsd_preflight.o"
+fi
+riscv64-unknown-elf-objdump -dr "$lab_dir/mmpt_rv64.o" "$lab_dir/mpt_trap_rv64.o"
+```
+
+首先核对 `Linux data load: deny`、`TEE data load: allow`、`TEE neighbor: deny` 和最后的 `Smmpt43 software checks passed`。然后在反汇编中找到 `0x382`、`0x32000073` 和探针的 `ld`。有些 binutils 会把尚未识别的 fence 显示为原始指令字，所以也要看十六进制输出。
+
+若要复现 QEMU 的硬件模型路径，先核对实际二进制的版本和补丁。QEMU v9 实验系列使用 `-cpu rv64,x-smsd=true`，其中 `smsd-sdidlen=0` 可用于单标签对照，完整补丁还有 G-stage 权限异常传播的前置系列。可以从其 TCG 的 `test-smsd-csr.S`、`test-smmpt.S`、`test-smsd-mmu.S` 入手。在未加入 Smsd 的 QEMU 上，可以用仓库 [Lab 06](../../labs/lab06-sv39-page-tables-tlb/README.md) 和 [Lab 07](../../labs/lab07-pmp-isolation-access-fault/README.md) 先验证 Sv39 和 PMP 基线。 [QEMU Smsd v9 补丁与依赖](https://lore-kernel.gnuweeb.org/qemu-devel/c8c30db95743518056af570e386d92f644b2f050.1797007500.git.zhiwei_liu%40linux.alibaba.com/T/)
 
 ## 接下来最值得深入的内容
 

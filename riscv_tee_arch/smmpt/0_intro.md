@@ -18,7 +18,7 @@
 
 Smmpt 指的是 Machine-mode Memory Protection Table 机制。按照 RISC-V 目前公开的 Supervisor Domain Access Protection 规范，`Smmpt` 是 MPT 机制的名称，而 `Smsd` 是整合了 Supervisor Domain 标识和 MPT 配置机制的架构扩展。
 
-2026 年 8 月 19 日公开的规范版本为 v0.9.0，相关内容已经整合为 `Smsd`，但 `Smmpt` 仍然是讨论内存保护机制时使用的重要名称。课程将以这一公开版本及规范仓库为依据，并区分已定义的架构行为与尚需平台实现的功能。
+Chapter 01–03 以 `v0.9-bd7d394`（2026-12-11，Frozen）为规范基线。阅读后续章节的寄存器和指令细节时，请结合各篇标注的版本与目标平台实现核对。 [Chapter 01–03 正文](1_basic_arch_and_design.md) · [SDAP 官方 Frozen 文档](https://riscv.github.io/riscv-smmtt/supervisor-domains/dev/index.html)
 
 理解 SMMPT，首先需要认识到一个根本问题：
 
@@ -78,7 +78,7 @@ Part VI -> 高级设计与架构评审 -> Chapter 20 · 达到独立设计与审
 7. SMMPT 的设计目标、适用场景和不解决的问题。
 8. 引入 SMMPT 之后，RISC-V `TEE 架构`发生了哪些变化？
 
-贯穿案例： 假设一个 SoC 有 16GB DDR，Linux 和 OP-TEE 分别运行在不同 S-mode Domain。我们尝试先使用 PMP 设计隔离方案，再逐步推导`为什么需要 SMMPT`。
+以一颗 16 GiB DDR 的双 S-mode SoC 为例，练习为 Linux、OP-TEE、RDSM 和共享区编制 PMP 条目预算，再对照 MPT 的分页授权。通过 Lab 07 的低权限访存探针观察 PMP 行为。
 
 ### Chapter 02 — 理解 RISC-V 内存保护体系的全貌
 
@@ -96,7 +96,7 @@ Part VI -> 高级设计与架构评审 -> Chapter 20 · 达到独立设计与审
 
 重点讲解为什么 SMMPT 不能简单地认为是“又一套 MMU”，以及这些机制如何组合成最终的访问权限。
 
-最后将 RISC-V SMMPT 与 Arm TrustZone、Arm CCA GPT/GPC、RMM、AMD SEV-SNP RMP 作架构比较。
+通过 Sv39、PMP 与 H 扩展实验建立基线，再到具备 Smsd 的平台做 MPT 拒绝对照。结合 Arm CCA 中 Root EL3 与 RMM 的权限边界，明确哪些职责能与 RDSM 对照。
 
 ### Chapter 03 — Supervisor Domain：SMMPT 最重要的抽象
 
@@ -110,10 +110,10 @@ Part VI -> 高级设计与架构评审 -> Chapter 20 · 达到独立设计与审
 6. Supervisor Domain Identifier（SDID）的作用。
 7. 一个 Hart 能否在不同时间运行不同 Domain？
 8. 多 Hart 系统中如何维护一致的 Domain 安全策略？
-9. 同一个物理内存页面可否同时属于多个 Domain？
-10. Root Domain 为什么必须成为可信计算基的一部分？
+9. 同一个物理页如何在保留所有权的同时授权多个域访问？
+10. 为什么 RDSM 属于域间隔离的公共 TCB？OpenSBI 的 `root` 软件域承担什么职责？
 
-本章实战： 设计一个具备 Linux Domain、OP-TEE Domain 和 `Root Security Manager` 的 RISC-V 系统架构。
+本章跟踪 OpenSBI 的 trap frame 切换、Smsd RFC 的 MPT 激活以及 RISE 分支中的 OP-TEE 消息往返，并提供 SDID 复用的 RV64 汇编和可在宿主机运行的共享窗口边界测试。
 
 ## Part II：SMMPT 核心硬件机制
 
@@ -133,7 +133,7 @@ Part VI -> 高级设计与架构评审 -> Chapter 20 · 达到独立设计与审
 8. `Domain Context Switch` 如何修改 `mmpt`？
 9. `SDID` 复用与缓存失效的关系。
 
-会结合 RISC-V 汇编逐条分析，而不是仅介绍寄存器定义。
+实战会用 C 构造 `mmpt`，用 RV64 汇编写入与读回，再对照 OpenSBI 的 CSR 探测和域切换代码。
 
 ### Chapter 05 — MPT 数据结构与多级保护表
 
@@ -150,30 +150,11 @@ Part VI -> 高级设计与架构评审 -> Chapter 20 · 达到独立设计与审
 9. 大页面与 NAPOT 权限区域。
 10. Table Memory Overhead 与查询成本。
 
-本章实战： 手动构建一套 RV64 Smmpt43 MPT，逐级计算 MPTE 地址，并解析一个真实的物理地址如何匹配到权限。
+实战会手算并用 C 构建两套 Smmpt43 表，用相同 SPA 比较 Linux 和 OP-TEE 的权限，再对照 OpenSBI RFC 的区域映射和大页拆分。
 
 ### Chapter 06 — 一次内存访问如何经过 SMMPT 硬件检查？
 
-从以下代码开始：
-
-```cpp
-volatile uint64_t *ptr = (uint64_t *)0x90000000;
-
-uint64_t value = *ptr;
-```
-
-假设它由 Linux Domain 执行，我们追踪：
-
-1. CPU 发起 Load 指令。
-2. `satp` 参与虚拟地址转换。
-3. 得到物理地址。
-4. SMMPT 根据当前 `mmpt` 选择 MPT。
-5. MPT 硬件 Page Walk。
-6. 检查对应的 Read 权限。
-7. 允许访存，或产生 Access Fault。
-8. 进入 Trap Handler，定位错误原因。
-
-进一步研究隐式页表访问、Instruction Fetch、Store/AMO、MPRV 以及硬件可能采用的权限缓存。
+从 VA `0x40003128` 的一条 `ld` 追到 OP-TEE 私有测试地址 `0xC0023128`。在宿主机运行 C walker，观察每一级 MPTE 地址及最终的权限组，再对照 QEMU 实验代码中的隐式页表访问和最终数据访问。汇编探针与 M-mode trap 记录用于具备 Smsd 的平台。 [Chapter 04–06 正文](2_smmpt_core_hardware_mechnism.md)
 
 ### Chapter 07 — SMMPT、MMU、PMP 之间的协同与异常
 

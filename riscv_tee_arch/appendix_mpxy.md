@@ -2055,25 +2055,7 @@ rpmi_status
 
 我们最终可以把 MPXY 的设计理解成：
 
-Business Layer
-
-Linux · UEFI · OP-TEE
-
-Message Protocol
-
-RPMI Service Group + Service ID + Payload
-
-SBI MPXY
-
-通用 ABI · Channel · Attributes · Shared Memory
-
-OpenSBI Backend
-
-Domain Check · Protocol Adapter · Transport
-
-Service Endpoint
-
-Management Controller · MM Firmware · TEE Framework
+![](img/mpxy_mental_model.png)
 
 可以用四句话记住它：
 
