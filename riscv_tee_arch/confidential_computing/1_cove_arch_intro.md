@@ -31,12 +31,6 @@ CoVE 更值得研究的地方，是它如何将硬件隔离机制、可信软件
 
 第三类不能误认为 CoVE 在所有 RISC-V SoC 上都强制规定了同一种实现。
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+2
-
-
-
 ## 二、CoVE 设计理念的起点：Privilege 不等于 Trust
 
 这是我认为整个 CoVE 架构中最值得深入理解的思想。
@@ -45,7 +39,7 @@ GitHub+2
 
 你已经比较熟悉：
 
-```
+```bash
                   M-mode
               Machine Firmware
                   OpenSBI
@@ -1623,19 +1617,7 @@ RISC-V CoVE = Software Security
 
 其中 Salus 是一个很有价值的源码研究对象，提供 Rust 实现的 RISC-V 微型 Hypervisor/TEE 实验代码。不过原仓库已在 2026 年 2 月 27 日归档，所以适合研究架构思想，而不能直接当成符合最新 CoVE 草案的生产级实现。
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub
-
-
-
 需要注意，CoVE 的相关接口仍在变化。例如 2025 年 11 月的规范讨论就同时涉及 `promote_to_tvm()` 与显式 `create_tvm()` 等不同的 TVM 创建方式。所以分析源码时，要明确对应的草案版本和实现分支。
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub
-
-
 
 ## 最后总结：CoVE 真正值得理解的是什么？
 
